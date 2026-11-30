@@ -62,7 +62,7 @@ describe("personal API token as an agent grant", () => {
   it("refuses a token entry that lists no permission", () => {
     const subject = tokenSubject(user, { id: "tok-1", scopes: ["unknown"], expiresAt });
     const request = accessRequest(subject, "ticket:read", {}, before);
-    expect(decide(policy, request).reason).toBe("invalid_request");
+    expect(decide(policy, request)).toMatchObject({ outcome: "deny", reason: "invalid_request" });
   });
 
   it("denies at and after the token expiry, and allows just before", () => {
@@ -100,5 +100,31 @@ describe("personal API token as an agent grant", () => {
     expect(decide(policy, accessRequest(revoked, "ticket:close", billing, before)).reason).toBe(
       "agent_grant_revoked",
     );
+  });
+
+  it("revokes at the revokedAt instant, not before", () => {
+    const revokedAt = "2026-02-20T00:00:00.000Z";
+    const subject = viaAgent(user, "tok-1", {
+      entries: [{ permissions: ["ticket:read"], scope: everywhere, limits: unlimited }],
+      revokedAt,
+    });
+    const justBefore = accessRequest(
+      subject,
+      "ticket:read",
+      {},
+      { now: "2026-02-19T23:59:59.999Z" },
+    );
+    expect(decide(policy, justBefore).outcome).toBe("allow");
+    const atRevocation = accessRequest(subject, "ticket:read", {}, { now: revokedAt });
+    expect(decide(policy, atRevocation)).toMatchObject({
+      outcome: "deny",
+      reason: "agent_grant_revoked",
+    });
+  });
+
+  it("denies the whole request for an empty scope list", () => {
+    const subject = tokenSubject(user, { id: "tok-1", scopes: [], expiresAt });
+    const request = accessRequest(subject, "ticket:read", {}, before);
+    expect(decide(policy, request)).toMatchObject({ outcome: "deny", reason: "invalid_request" });
   });
 });
