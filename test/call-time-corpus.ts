@@ -1,8 +1,9 @@
 // The calls that the call-time spy tests watch: decide, explain, evaluate, requestDigest,
-// parseRequest, canonicalJson, compilePolicy, reevaluate, toDecisionRecord, decideAndRecord and
-// decideActions on valid and invalid input, and evaluateApprovals (see approval-call-corpus.ts). Everything is built
-// before a test installs its spies, so the runner itself only calls functions and reads own
-// properties of arrays it built: no iterator, no array method and no inherited property.
+// parseRequest, scopeFilter, canonicalJson, compilePolicy, reevaluate, toDecisionRecord,
+// decideAndRecord and decideActions on valid and invalid input, and evaluateApprovals (see
+// approval-call-corpus.ts). Everything is built before a test installs its spies, so the runner
+// itself only calls functions and reads own properties of arrays it built: no iterator, no array
+// method and no inherited property.
 import {
   canonicalJson,
   compilePolicy,
@@ -17,6 +18,7 @@ import {
   explain,
   parseRequest,
   requestDigest,
+  scopeFilter,
   type AccessRequest,
   type AuthZenRequest,
   type CompiledPolicy,
@@ -44,6 +46,7 @@ export const callNames = [
   "evaluate",
   "requestDigest",
   "parseRequest",
+  "scopeFilter",
   "canonicalJson",
   "compilePolicy",
   "reevaluate",
@@ -221,6 +224,8 @@ export interface CallTimeCorpus {
   /** Each request without its action, and lists of actions for decideActions. */
   readonly withoutAction: readonly unknown[];
   readonly actionLists: readonly (readonly unknown[] | undefined)[];
+  /** Each request with the resource reduced to its type, as scopeFilter() takes it. */
+  readonly queries: readonly unknown[];
   readonly authzen: readonly unknown[];
   readonly policyInputs: readonly unknown[];
   readonly records: readonly RecordCase[];
@@ -250,11 +255,20 @@ export function callTimeCorpus(count: number): CallTimeCorpus {
       ["", "x".repeat(129), 7, null, { name: "read" }, "unknown"],
       [],
     ],
+    queries: requests.map(queryOf),
     authzen: [...valid.map(asAuthZen), ...invalidAuthZen(valid[0] as AccessRequest)],
     policyInputs,
     records: recordCases(),
     recordRequests: recordRequests(),
   };
+}
+
+/** A request as a scopeFilter() query: the resource without id and properties. */
+function queryOf(request: unknown): unknown {
+  if (typeof request !== "object" || request === null || !("resource" in request)) return request;
+  const resource = request.resource;
+  if (typeof resource !== "object" || resource === null || !("type" in resource)) return request;
+  return { ...request, resource: { type: resource.type } };
 }
 
 /**
@@ -285,6 +299,7 @@ export function runCallTimeCorpus(
       watch("explain", () => explain(policy, request));
       watch("requestDigest", () => requestDigest(policy, request));
       watch("parseRequest", () => parseRequest(request));
+      watch("scopeFilter", () => scopeFilter(policy, corpus.queries[index]));
       watch("canonicalJson", () => [canonicalJson(request), digest(request)]);
     }
     for (let index = 0; index < corpus.withoutAction.length; index += 1) {

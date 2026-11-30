@@ -36,6 +36,13 @@ const allowed = core.decide(
   ),
 );
 const denied = core.decide(policy, testing.accessRequest(testing.human("u"), "ticket:read"));
+const filter = core.scopeFilter(policy, {
+  subject: testing.human("u", testing.role("reader", testing.everywhere)),
+  action: { name: "read" },
+  resource: { type: "ticket" },
+  context: { now: "2026-01-15T10:00:00Z" },
+});
+assert.equal(filter.kind, "all");
 assert.equal(allowed.outcome, "allow");
 assert.equal(denied.outcome, "deny");
 assert.equal(denied.reason, "no_grant");

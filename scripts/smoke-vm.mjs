@@ -205,6 +205,17 @@ function run(api, apiTesting, wrap) {
       .decideActions(policy, withoutAction("a"), wrap(["read", "write", "delete"]))
       .actions.map((entry) => entry.reason)
       .join(","),
+    filter: JSON.stringify(
+      api.scopeFilter(
+        policy,
+        wrap({
+          subject,
+          action: { name: "read" },
+          resource: { type: "ticket" },
+          context: { now: "2026-01-15T10:00:00Z" },
+        }),
+      ),
+    ),
     catalogDigest: catalog.digest,
     policyDigest: policy.digest,
     requestDigest: api.requestDigest(policy, request("a")),
@@ -222,6 +233,10 @@ assert.ok(
   "matrix order",
 );
 assert.equal(inVm.actions, "granted,no_grant,unknown_permission");
+assert.equal(
+  JSON.stringify(JSON.parse(inVm.filter).matches),
+  JSON.stringify([[{ property: "queue", kind: "in", values: ["a"] }]]),
+);
 assert.equal(inVm.digest, inVm.sha256OfCanonical, "digest differs from node:crypto");
 assert.deepEqual(inVm, inNode, "results in the context differ from Node");
 console.log("smoke ok: dist loads and decides without process, Buffer or require");

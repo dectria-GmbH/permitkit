@@ -507,6 +507,42 @@ rule: under a strict rule, a requester with an approver role gets `approval_requ
 wants the refusal at request time checks it itself. All codes and rules:
 [docs/reference.md](docs/reference.md#separation-rule-per-request-approvalinputseparation).
 
+### Filtering lists
+
+A list view cannot call `decide()` for every row it might load. `scopeFilter()` returns which
+resources of one type the subject may act on, as conditions on resource properties that the
+application turns into a query condition:
+
+```ts
+import { scopeFilter } from "permitkit";
+
+const filter = scopeFilter(policy, {
+  subject, // the same subject that decide() gets
+  action: { name: "read" },
+  resource: { type: "ticket" }, // the type only: no id, no properties
+  context: { now: new Date().toISOString() },
+});
+
+filter.kind; // "all" | "any" | "none" | "per_row"
+// "any": filter.matches is an OR of entries, each entry an AND of conditions, for example
+// [[{ property: "queue", kind: "in", values: ["billing"] }]]
+```
+
+The filter admits exactly the resources for which `decide()` gives `allow`; rows that would need
+approval are left out. Grant, assignment and agent grant scopes, limits, the deny rules that
+apply to the subject, and approval thresholds all become conditions (`in`, `not_in`, `range`,
+`below`). Checks that do not depend on the resource, such as a pinned policy version or an
+expired agent grant, give `none` with the reason. If the filter would get too large,
+`scopeFilter()` returns `per_row`: call `decide()` for each row instead. Treat any kind you do not
+know as `per_row`.
+
+Apply the filter with bound parameters and a fixed map from property names to columns, never by
+building SQL text from it. The database must compare values the way permitkit does: exact string
+comparison, finite numbers. See
+[docs/database-enforcement.md](docs/database-enforcement.md#scope-filters-in-list-queries) for the
+SQL and the traps (collations, `NaN`, precision), and [docs/reference.md](docs/reference.md) for
+every kind and bound.
+
 ### Audit and re-evaluation
 
 ```ts
@@ -927,7 +963,7 @@ Commit it as a snapshot, so that every policy change shows up as a reviewable di
 ## Reference
 
 - Reason codes and error codes: [docs/reference.md](docs/reference.md)
-- Enforcement inside the database (design note): [docs/database-enforcement.md](docs/database-enforcement.md)
+- Enforcement inside the database (design note) and scope filters in SQL: [docs/database-enforcement.md](docs/database-enforcement.md)
 
 ## Planned entry points
 
