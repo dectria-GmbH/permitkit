@@ -108,6 +108,10 @@ assert.ok(distFiles.includes(shapeFile), `${shapeFile} is not in dist`);
 const withAsyncGenerators = distFiles.filter(
   (file) => asyncGenerators(readFileSync(file, "utf8")).length > 0,
 );
+assert.ok(
+  withAsyncGenerators.includes(shapeFile),
+  "the default shape module holds no async generator",
+);
 assert.deepEqual(withAsyncGenerators, [shapeFile], "async generator syntax outside its module");
 
 const testingRoot = fileURLToPath(new URL("../dist/testing/index.js", import.meta.url));
@@ -120,6 +124,14 @@ const reactNative = await bundle(
 assert.deepEqual(asyncGenerators(reactNative.code), [], "react-native bundle: async generator");
 assert.ok(reactNative.loaded.includes(absentFile), "react-native bundle: no absent shape");
 assert.ok(!reactNative.loaded.includes(shapeFile), "react-native bundle: async generator module");
+// Control: a browser bundle takes the real async generator module. A condition other than
+// react-native must not pick the absent module, which would drop the check in every web build.
+const browser = await bundle(
+  `export { ${exported.join(", ")} } from ${JSON.stringify(packageRoot)};\n`,
+  { platform: "browser" },
+);
+assert.ok(browser.loaded.includes(shapeFile), "browser bundle: no async generator module");
+assert.ok(!browser.loaded.includes(absentFile), "browser bundle: the absent shape module");
 // Controls: the default bundle takes the async generator module, and the parser finds it there.
 assert.ok(all.modules.includes(shapeFile), "control: the default bundle has no shape module");
 assert.ok(asyncGenerators(all.code).length > 0, "control: no async generator found");

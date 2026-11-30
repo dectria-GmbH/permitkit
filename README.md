@@ -37,6 +37,10 @@ Pin the exact version, because the API can change in any 0.x release. On Node, p
 22.3 or newer. The package is ESM only: use `import`, not `require`. For React Native with Hermes,
 bundle with the `react-native` condition (Metro sets it): that build has no async generator syntax,
 which Hermes cannot compile, and does not check the async generator prototypes, which Hermes lacks.
+The condition is meant for Hermes only. Under it, permitkit does not capture the async generator
+prototypes on any engine, also on JavaScriptCore or in a web build that sets the condition. A
+verifier result that inherits from them is not checked there. If a future Hermes supports async
+generators, the check stays off under the condition.
 
 Releases from the release workflow carry npm provenance, so `npm audit signatures` can check where
 a version came from. Version 0.1.0 was published manually, without provenance.

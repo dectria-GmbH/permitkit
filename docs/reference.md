@@ -158,6 +158,11 @@ ECMAScript built-in prototypes that permitkit captured at load, for example Obje
 Error.prototype, Map.prototype and the typed array, iterator and Intl prototypes, so a lasting
 `then` there is caught. It also compares the prototype of each of them with the one at load, so
 an object with a `then` put into their prototype chain is caught. The list is not complete.
+Under the `react-native` bundler condition, permitkit does not capture %AsyncGeneratorFunction.prototype%,
+%AsyncGeneratorPrototype% and %AsyncIteratorPrototype%, on any engine: also on JavaScriptCore or in a
+web build that sets the condition. A verifier result that inherits from them is not checked there.
+The condition is meant for Hermes, which has no async generators. If a future Hermes supports them,
+the check stays off under the condition.
 %SegmentsPrototype% and %SegmentIteratorPrototype%, the prototypes of the results of
 `Intl.Segmenter`, are not checked: reaching them needs a `new Intl.Segmenter` at load, which
 costs about 10 to 20 ms. Built-in constructors, for
