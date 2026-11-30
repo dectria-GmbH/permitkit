@@ -1,6 +1,14 @@
 // Compiled with `tsc --strict` against the built declarations in dist, as a consumer sees them
 // (pnpm consumer-types, after the build). Each line is something consumer code may write.
-import { PermitkitError, type PriorRequest } from "../../dist/index.js";
+import {
+  decide,
+  PermitkitError,
+  toDecisionRecord,
+  type CompiledPolicy,
+  type Decision,
+  type DecisionWithoutDigest,
+  type PriorRequest,
+} from "../../dist/index.js";
 
 /** A subclass can set its own name. */
 export class SubA extends PermitkitError {
@@ -27,3 +35,25 @@ export function codeOf(value: unknown): string | null {
 
 /** An earlier request, typed with the exported PriorRequest. */
 export const earlier: PriorRequest = { principalId: "u-1", permission: "ticket:refund" };
+
+declare const policy: CompiledPolicy;
+
+/** True only if each type is assignable to the other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/** decide() without options keeps its signature and its result type, digest included. */
+export const decided: Decision = decide(policy, {});
+export const digestOfDecided: string | null = decided.requestDigest;
+export const sameReturn: Same<ReturnType<typeof decide>, Decision> = true;
+export const sameParameters: Same<Parameters<typeof decide>, [CompiledPolicy, unknown]> = true;
+
+/** With { requestDigest: false } the result has no requestDigest field. */
+export const skipped = decide(policy, {}, { requestDigest: false });
+export const skippedType: Same<typeof skipped, DecisionWithoutDigest> = true;
+export const skippedFields: Same<DecisionWithoutDigest, Omit<Decision, "requestDigest">> = true;
+// @ts-expect-error The field does not exist, so it cannot be logged as a digest.
+export const noDigest: unknown = skipped.requestDigest;
+// @ts-expect-error toDecisionRecord needs the digest.
+export const noRecord: unknown = toDecisionRecord({}, skipped);
+// @ts-expect-error Only the literal false turns the digest off.
+export const notBoolean: unknown = decide(policy, {}, { requestDigest: Boolean(policy) });

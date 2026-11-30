@@ -263,6 +263,7 @@ export function runCallTimeCorpus(
     for (let index = 0; index < corpus.requests.length; index += 1) {
       const request = corpus.requests[index];
       watch("decide", () => decide(policy, request));
+      watch("decide", () => decide(policy, request, { requestDigest: false }));
       watch("explain", () => explain(policy, request));
       watch("requestDigest", () => requestDigest(policy, request));
       watch("parseRequest", () => parseRequest(request));
@@ -284,6 +285,9 @@ export function runCallTimeCorpus(
   for (let index = 0; index < corpus.recordRequests.length; index += 1) {
     const item = corpus.recordRequests[index] as (typeof corpus.recordRequests)[number];
     watch("toDecisionRecord", () => toDecisionRecord(item.request, item.decision));
+    // The refusal of a decision without the digest.
+    const skipped = decide(item.policy, item.request, { requestDigest: false });
+    watch("toDecisionRecord", () => toDecisionRecord(item.request, skipped as never));
     watch("decideAndRecord", () => decideAndRecord(item.policy, item.request));
   }
 }
