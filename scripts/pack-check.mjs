@@ -1,5 +1,5 @@
 // Lists the files that `npm pack` would put in the tarball and fails if a target in the exports
-// map is missing, if a source map points at a file outside the tarball, or if a path that
+// or imports map is missing, if a source map points at a file outside the tarball, or if a path that
 // consumers must not get is present. Run it after `pnpm build`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -25,11 +25,13 @@ function targets(value) {
   if (typeof value === "string") return [value];
   return Object.values(value).flatMap(targets);
 }
-for (const target of targets(packageJson.exports)) {
-  // Node refuses an exports target that does not start with "./".
-  assert.ok(target.startsWith("./"), `exports target ${target} does not start with ./`);
-  const file = path.posix.normalize(target);
-  assert.ok(files.has(file), `exports target ${target} is not in the tarball`);
+for (const field of ["exports", "imports"]) {
+  for (const target of targets(packageJson[field])) {
+    // Node refuses an exports or imports target that does not start with "./".
+    assert.ok(target.startsWith("./"), `${field} target ${target} does not start with ./`);
+    const file = path.posix.normalize(target);
+    assert.ok(files.has(file), `${field} target ${target} is not in the tarball`);
+  }
 }
 
 for (const file of files) {

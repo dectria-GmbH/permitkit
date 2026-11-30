@@ -34,7 +34,9 @@ pnpm add --save-exact permitkit@0.1.0
 ```
 
 Pin the exact version, because the API can change in any 0.x release. On Node, permitkit needs
-22.3 or newer. The package is ESM only: use `import`, not `require`.
+22.3 or newer. The package is ESM only: use `import`, not `require`. For React Native with Hermes,
+bundle with the `react-native` condition (Metro sets it): that build has no async generator syntax,
+which Hermes cannot compile, and does not check the async generator prototypes, which Hermes lacks.
 
 Releases from the release workflow carry npm provenance, so `npm audit signatures` can check where
 a version came from. Version 0.1.0 was published manually, without provenance.

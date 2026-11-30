@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
+import { expectedBuiltinPrototypes } from "./expected-prototypes.mjs";
 import { allowlist, compareWithAllowlist, filesUnder } from "./portable-scan.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -78,8 +79,12 @@ for (const text of ["", "abc", "Grüße", "😀 𝔘", "a\ud800b", "\udc00", "x\
   );
 }
 const modules = new Map();
+// A `#` import takes its "default" target in package.json: workerd sets no react-native condition.
+const packageImports = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).imports;
 function resolve(specifier, parent) {
   if (specifier.startsWith(".")) return new URL(specifier, parent).href;
+  const target = specifier.startsWith("#") ? packageImports?.[specifier]?.default : undefined;
+  if (typeof target === "string") return new URL(target, root).href;
   throw new Error(`cannot resolve ${specifier} from ${parent}`);
 }
 function load(url) {
@@ -106,7 +111,22 @@ const plain = await namespaceOf("plain.js");
 assert.equal(plain.plainDataRuntime, "portable");
 assert.equal(core.plainDataRuntime, "portable", "the package root reports the portable path");
 
-// 3. Decisions and digests in the context match the same calls in Node.
+// 3. The built-in prototypes captured in the context are the 0.1.0 list, item by item.
+const intrinsics = await namespaceOf("intrinsics.js");
+const expected = vm.runInContext(`(${expectedBuiltinPrototypes.toString()})()`, context);
+const captured = intrinsics.capturedBuiltinPrototypes();
+const differing = expected
+  .filter(([, prototype], index) => captured[index] !== prototype)
+  .map(([name]) => name);
+// The arrays come from the context, so compare the length, not with deepEqual across realms.
+assert.equal(differing.length, 0, `captured prototypes differ: ${differing.join(", ")}`);
+assert.equal(captured.length, expected.length, "captured prototypes differ in number");
+assert.ok(
+  expected.some(([name]) => name === "%AsyncGeneratorPrototype%"),
+  "the context has no async generators",
+);
+
+// 4. Decisions and digests in the context match the same calls in Node.
 const host = await import(new URL("index.js", dist).href);
 const hostTesting = await import(new URL("testing/index.js", dist).href);
 // Inputs built inside the context, so they are its plain objects, not Node's.

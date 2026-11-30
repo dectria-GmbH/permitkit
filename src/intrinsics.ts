@@ -9,6 +9,8 @@
  * loads is not covered.
  */
 
+import { asyncGeneratorShape } from "#async-generator-shape";
+
 export const apply = Reflect.apply;
 export const hasOwn = Object.hasOwn;
 export const objectKeys = Object.keys;
@@ -374,9 +376,6 @@ function wrapForValidIteratorPrototype(): unknown {
 function* generatorShape(): Generator<number> {
   yield 0;
 }
-async function* asyncGeneratorShape(): AsyncGenerator<number> {
-  yield 0;
-}
 
 /**
  * The ECMAScript built-in prototypes other than Object.prototype, Array.prototype,
@@ -386,15 +385,21 @@ async function* asyncGeneratorShape(): AsyncGenerator<number> {
  * on its own. Prototypes that a runtime may lack are read from globalThis, Intl or Temporal and
  * left out if missing. %SegmentsPrototype% and %SegmentIteratorPrototype% are left out: reaching
  * them builds an Intl.Segmenter, which loads locale data. Host objects are not ECMAScript
- * built-ins.
+ * built-ins. Under the `react-native` condition the three async generator prototypes are left
+ * out: that build has no async generator syntax, which Hermes cannot compile, and Hermes has no
+ * async generators.
  */
 function capturedPrototypes(): readonly object[] {
   const arrayIterator: unknown = getPrototypeOf([].values());
   const iteratorPrototype: unknown = getPrototypeOf(arrayIterator);
   const generatorFunction: unknown = getPrototypeOf(generatorShape);
-  const asyncGeneratorFunction: unknown = getPrototypeOf(asyncGeneratorShape);
+  // Undefined under the `react-native` condition (src/async-generator-shape-absent.ts).
+  const asyncShape = asyncGeneratorShape;
+  const asyncGeneratorFunction: unknown =
+    asyncShape === undefined ? undefined : getPrototypeOf(asyncShape);
   const generatorPrototype: unknown = getPrototypeOf(getPrototypeOf(generatorShape()));
-  const asyncGeneratorPrototype: unknown = getPrototypeOf(getPrototypeOf(asyncGeneratorShape()));
+  const asyncGeneratorPrototype: unknown =
+    asyncShape === undefined ? undefined : getPrototypeOf(getPrototypeOf(asyncShape()));
   const helperMap: unknown =
     typeof iteratorPrototype === "object" && iteratorPrototype !== null
       ? ownDataValue(iteratorPrototype, "map")
@@ -457,7 +462,7 @@ function capturedPrototypes(): readonly object[] {
     getPrototypeOf(async () => {}),
     generatorPrototype,
     asyncGeneratorPrototype,
-    getPrototypeOf(asyncGeneratorPrototype),
+    asyncGeneratorPrototype === undefined ? undefined : getPrototypeOf(asyncGeneratorPrototype),
     optionalPrototype("Collator", intl),
     optionalPrototype("DateTimeFormat", intl),
     optionalPrototype("DisplayNames", intl),
@@ -494,6 +499,11 @@ function capturedPrototypes(): readonly object[] {
   return freeze(found);
 }
 const builtinPrototypes = capturedPrototypes();
+
+/** The frozen list of builtinPrototypes, in capture order. Not public; for tests. */
+export function capturedBuiltinPrototypes(): readonly object[] {
+  return builtinPrototypes;
+}
 
 /**
  * Object.prototype, Array.prototype, Function.prototype, Promise.prototype and every one in
