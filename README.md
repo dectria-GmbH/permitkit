@@ -202,6 +202,68 @@ that covers the permission, scope and limits of the request. Deny rules with
 `subjectTypes: ["agent"]` apply when an agent acts; rules with `["human"]` or `["service"]` match
 the principal's type, also when an agent acts for it.
 
+#### Personal API tokens and OAuth grants
+
+A personal API token, or an OAuth grant to an MCP client, acts for the user who created it. That
+is the agent-grant model, not a second one. Your app maps the token to an agent actor:
+
+- `agentId` is the token id (or the OAuth grant id), so only that token can use the grant.
+- `principalId` and `principalType` are the user who created the token.
+- Each token scope becomes one grant entry, with the permissions you map to it, a `scope` and
+  `limits`. Write `{ kind: "all" }` and `{ kind: "unlimited" }` where the token adds no limit
+  beyond the user's role.
+- `expiresAt` is the token expiry. It is required, which fits tokens that expire. Set
+  `revokedAt` when the user revokes the token.
+
+```ts
+// The app's own mapping from token scopes to permissions.
+const tokenScopes: Record<string, string[]> = { read: ["ticket:read"], write: ["ticket:close"] };
+
+function tokenActor(token: { id: string; userId: string; scopes: string[]; expiresAt: string }) {
+  return {
+    type: "agent" as const,
+    id: token.id,
+    act: null,
+    grant: {
+      id: `grant-${token.id}`,
+      principalId: token.userId,
+      principalType: "human" as const,
+      agentId: token.id,
+      entries: token.scopes.map((name) => ({
+        permissions: tokenScopes[name] ?? [],
+        scope: { kind: "all" } as const,
+        limits: { kind: "unlimited" } as const,
+      })),
+      notBefore: null,
+      expiresAt: token.expiresAt,
+      revokedAt: null,
+    },
+  };
+}
+
+// The user holds "support" (read, close, refund). The token is limited to "read".
+const subject = {
+  type: "human" as const,
+  id: "user-17",
+  roles: [{ role: "support", scope: { kind: "all" } as const }],
+  act: tokenActor({
+    id: "tok-9",
+    userId: "user-17",
+    scopes: ["read"],
+    expiresAt: "2026-03-01T00:00:00.000Z",
+  }),
+};
+// ticket:read   -> allow (granted): the user's role and the token both cover it
+// ticket:close  -> deny (agent_grant_insufficient): the user may, the token may not
+// a permission that the token lists but the user's role lacks -> deny (no_grant);
+//   the token never adds rights
+// any request at or after the token expiry -> deny (agent_grant_expired)
+```
+
+The effective permission is the intersection of the user's role and the token grant. A scope that is not in your table maps to no permissions. permitkit refuses such an entry
+(`invalid_request`), so an unknown scope never widens a token. Refuse the token in your app too.
+See `test/api-token.test.ts` for the decisions and reason codes.
+
 ### Dual approval
 
 If a grant covers the request and an approval rule applies, the outcome is `approval_required`

@@ -26,6 +26,10 @@ an unknown decision reason as a deny. The exported objects `reasonCodes`, `reaso
 | `agent_grant_insufficient`       | `deny`              | The agent grant does not cover the request.                                                             |
 | `sod_role_conflict`              | `deny`              | The subject holds both a requesting and an approving role (if configured).                              |
 
+A personal API token, or an OAuth grant to a client, is an agent grant: the token id is the
+`agentId` and the token expiry is `expiresAt`. See "Personal API tokens and OAuth grants" in the
+README.
+
 The order of checks is: input shape, pinned policy version, catalogue, agent grant validity,
 deny rules, grants of the principal, agent grant coverage, separation of duties, approval rule.
 The first failing check gives the reason. If the library fails internally (for example a bug in
