@@ -396,13 +396,16 @@ condition can name a limit property: assignment scopes and agent grant scopes in
 not checked against the catalogue. Such a condition still has its meaning above; on a column of the
 other type it matches no row.
 
-Bounds: at most `maxFilterMatches` (256) entries in `matches`, also while the filter is built,
-at most `maxFilterConditions` (4,096) conditions over all entries, and a work bound of
-1,000,000 condition values merged per call. Entries that differ only
+Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFilterConditions`
+(4,096) conditions over all entries, both also while the filter is built, and a work bound of
+1,000,000 units per call: one unit per condition and per value merged, and one more for each 64
+characters of a property name, a value or an internal entry key. Entries that differ only
 in the values of their one `in` condition are merged into one entry, so many role assignments
 that each scope one value of the same property give one entry. Each deny rule that applies with
 `n` scope properties can multiply the number of entries by `n`. Over a bound, the result is
-`per_row`.
+`per_row`. Because the bounds hold while the filter is built, the result can be `per_row` where
+a later step would have dropped entries (for example entries that the agent grant contradicts),
+or where an entry without conditions would have given `all`.
 
 How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
 

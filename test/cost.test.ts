@@ -324,15 +324,23 @@ describe("decideActions against one decide() per action", { timeout: 120_000 }, 
   }
 });
 
-describe(`scopeFilter on wide entries (${expectedRuntime} project)`, () => {
+describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
   /**
-   * Merging the conditions of one entry took time quadratic in their number, outside the work
-   * bound: 256 role assignments and an agent grant entry with 990 properties cost about 1.8 s of
-   * CPU, over 400 times decide() on the same query. Both sides are measured in the same run, so that
-   * load on the machine changes both.
+   * The filter must cost about what decide() costs on the same query. Both sides are measured in
+   * the same run, so that load on the machine changes both. On 6f5314b, with 256 role assignments
+   * and one agent grant entry:
+   * - 990 properties: about 250 ms of CPU, about 100 times decide(). The bound on conditions held
+   *   only for the finished filter, so three steps built about 760,000 conditions first.
+   * - 990 properties with one value of 4,096 characters each: about 6.4 s, 210 times decide().
+   * - 5 properties with 1,000 values of 4,096 characters each: about 15 s, 110 times decide().
+   *   The work bound counted values, not characters, and V8 hashes a string of more than 16,383
+   *   characters by its length only, so the entry keys of one length were compared in full.
+   * Measured after the fix on a loaded machine: about 17 ms, 90 ms and 185 ms, at most 5 times
+   * decide(). The limit of 20 times decide() plus 50 ms is at least 7 times each measurement, and
+   * each case on 6f5314b is at least 3 times over it.
    */
-  const ratio = 200;
-  const slackMs = 100;
+  const ratio = 20;
+  const slackMs = 50;
   const rounds = 3;
   const catalog = defineCatalog({
     t: { actions: ["read"], scopes: ["region", "dept"], limits: ["amount"] },
@@ -371,36 +379,60 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, () => {
       exclusiveRequestAndApproveRoles: false,
     },
   });
-  const wide: Record<string, string[]> = {};
-  for (let i = 0; i < 990; i += 1) wide[`p${i}`] = ["v"];
   const roles = Array.from({ length: 256 }, (_, i) => ({
     role: "r",
     scope: { kind: "match", properties: { region: [`x${i}`], q: [`y${i}`] } },
   }));
-  const grant = {
-    id: "g",
-    principalId: "u",
-    principalType: "human",
-    agentId: "ag",
-    entries: [
-      {
-        permissions: ["t:read"],
-        scope: { kind: "match", properties: wide },
-        limits: { kind: "unlimited" },
-      },
-    ],
-    notBefore: null,
-    expiresAt: "2027-01-01T00:00:00Z",
-    revokedAt: null,
-  };
-  const query = {
-    subject: { type: "human", id: "u", roles, act: { type: "agent", id: "ag", grant, act: null } },
-    action: { name: "read" },
-    resource: { type: "t" },
-    context: { now: "2026-01-15T10:00:00.000Z" },
-  };
 
-  it("costs about what decide() costs on the same query", { timeout: 120_000 }, () => {
+  /** The query with one agent grant entry whose scope has the given properties. */
+  function queryWith(wide: Record<string, string[]>): object {
+    const grant = {
+      id: "g",
+      principalId: "u",
+      principalType: "human",
+      agentId: "ag",
+      entries: [
+        {
+          permissions: ["t:read"],
+          scope: { kind: "match", properties: wide },
+          limits: { kind: "unlimited" },
+        },
+      ],
+      notBefore: null,
+      expiresAt: "2027-01-01T00:00:00Z",
+      revokedAt: null,
+    };
+    return {
+      subject: {
+        type: "human",
+        id: "u",
+        roles,
+        act: { type: "agent", id: "ag", grant, act: null },
+      },
+      action: { name: "read" },
+      resource: { type: "t" },
+      context: { now: "2026-01-15T10:00:00.000Z" },
+    };
+  }
+
+  const manyProperties: Record<string, string[]> = {};
+  const longValues: Record<string, string[]> = {};
+  for (let i = 0; i < 990; i += 1) {
+    manyProperties[`p${i}`] = ["v"];
+    longValues[`p${i}`] = [String(i).padEnd(4096, "v")];
+  }
+  const longLists: Record<string, string[]> = {};
+  for (let i = 0; i < 5; i += 1) {
+    longLists[`p${i}`] = Array.from({ length: 1000 }, (_, j) => `${i}-${j}-`.padEnd(4096, "w"));
+  }
+  const cases: [string, Record<string, string[]>][] = [
+    ["990 properties", manyProperties],
+    ["990 properties of 4,096 characters", longValues],
+    ["5 properties of 1,000 values of 4,096 characters", longLists],
+  ];
+
+  it.each(cases)("costs about what decide() costs: %s", (label, wide) => {
+    const query = queryWith(wide);
     const request = { ...query, resource: { type: "t", id: "r1", properties: { region: "x0" } } };
     expect(scopeFilter(compiled, query).kind).toBe("per_row");
     let decideMs = Infinity;
@@ -411,7 +443,7 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, () => {
     }
     expect(
       filterMs,
-      `scopeFilter ${filterMs.toFixed(1)} ms, decide ${decideMs.toFixed(1)} ms of CPU`,
+      `${label}: scopeFilter ${filterMs.toFixed(1)} ms, decide ${decideMs.toFixed(1)} ms of CPU`,
     ).toBeLessThanOrEqual(ratio * decideMs + slackMs);
   });
 });

@@ -27,6 +27,7 @@ import {
   newSet,
   setAdd,
   setHas,
+  sliceText,
   sorted,
 } from "./intrinsics.js";
 import { internalsOf, type CompiledPolicy, type PolicyInternals } from "./policy.js";
@@ -74,11 +75,14 @@ export type ScopeFilter =
 
 /** Most entries in `matches`, also while the filter is built. */
 export const maxFilterMatches = 256;
-/** Most conditions over all entries of `matches`. */
+/** Most conditions over all entries of `matches`, also while the filter is built. */
 export const maxFilterConditions = 4096;
 /** Most pairs that one step of the build combines, before entries are merged. */
 const maxPairs = 65_536;
-/** Most condition values that one call merges, summed over every step. */
+/**
+ * Most work units that one call spends, summed over every step: one per condition and per value,
+ * and one more per 64 characters of a property name, a value or an entry key.
+ */
 const maxWork = 1_000_000;
 
 /** The work a call may still do. Each call has its own. */
@@ -93,6 +97,25 @@ const overBudget: object = freeze({});
 function charge(work: Work, amount: number): void {
   work.left -= amount;
   if (work.left < 0) throw overBudget;
+}
+
+/**
+ * The work units of one string: one, and one more for each full 64 characters. Comparing,
+ * hashing and copying a string cost time in proportion to its length.
+ */
+function textWork(text: string): number {
+  return 1 + (text.length >>> 6);
+}
+
+/** The work units of one condition: its property name and each of its values. */
+function conditionWork(condition: FilterCondition): number {
+  let amount = textWork(condition.property);
+  if (condition.kind === "in" || condition.kind === "not_in") {
+    for (let item = 0; item < condition.values.length; item += 1) {
+      amount += textWork(condition.values[item] ?? "");
+    }
+  }
+  return amount;
 }
 
 /**
@@ -291,10 +314,7 @@ function conjunction(
     for (let item = 0; item < part.length; item += 1) {
       const condition = part[item];
       if (condition === undefined) throw new Error("A condition could not be read.");
-      charge(
-        work,
-        condition.kind === "in" || condition.kind === "not_in" ? condition.values.length + 1 : 1,
-      );
+      charge(work, conditionWork(condition));
       append(all, condition);
     }
   }
@@ -454,14 +474,53 @@ function collect(state: PropertyState, values: string[]): void {
 interface TermSet {
   readonly work: Work;
   readonly list: FilterCondition[][];
+  /** The conditions over all entries of the list. */
+  conditions: number;
   /** Full key of each entry, to drop repeats. */
-  readonly keys: Map<string, number>;
+  readonly keys: KeyNode;
   /** Entries with exactly one `in` condition, by the key of everything else. */
-  readonly merges: Map<string, number>;
+  readonly merges: KeyNode;
 }
 
 function termSet(work: Work): TermSet {
-  return { work, list: [], keys: newMap<string, number>(), merges: newMap<string, number>() };
+  return { work, list: [], conditions: 0, keys: keyRoot(), merges: keyRoot() };
+}
+
+/**
+ * Entry keys, looked up in pieces of at most keyPiece characters. V8 hashes a string of more than
+ * 16,383 characters by its length only, so a Map with such keys compares a new key with every key
+ * of the same length, character by character: 256 entries with long values took seconds.
+ */
+interface KeyNode {
+  /** The index in the list of the entry whose key ends here, or -1. */
+  at: number;
+  next: Map<string, KeyNode> | null;
+}
+
+const keyPiece = 8192;
+
+function keyRoot(): KeyNode {
+  return { at: -1, next: null };
+}
+
+/** The node of a key; creates the nodes that are missing. */
+function keyNode(root: KeyNode, key: string): KeyNode {
+  let node = root;
+  for (let start = 0; start < key.length; start += keyPiece) {
+    const piece = sliceText(key, start, start + keyPiece);
+    let next = node.next;
+    if (next === null) {
+      next = newMap<string, KeyNode>();
+      node.next = next;
+    }
+    let child = mapGet(next, piece);
+    if (child === undefined) {
+      child = keyRoot();
+      mapSet(next, piece, child);
+    }
+    node = child;
+  }
+  return node;
 }
 
 function hasEmpty(set: TermSet): boolean {
@@ -474,7 +533,9 @@ function hasEmpty(set: TermSet): boolean {
 /**
  * Adds an entry. Two entries that differ only in the values of their one `in` condition become
  * one entry with the union of the values: (R and x in A) or (R and x in B) is R and x in A or B.
- * Returns false if the set would hold more than maxFilterMatches entries.
+ * Returns false if the set would hold more than maxFilterMatches entries or more than
+ * maxFilterConditions conditions. A later step can still drop entries, so this can give
+ * `per_row` where the finished filter would be within the bounds; it never gives a broader one.
  */
 function add(set: TermSet, term: FilterCondition[]): boolean {
   // An entry over the bound can never be returned: stop before the work of merging it.
@@ -490,12 +551,13 @@ function add(set: TermSet, term: FilterCondition[]): boolean {
   }
   if (inCount === 1) {
     const merge = keyOf(term, inAt);
-    const at = mapGet(set.merges, merge);
-    const target = at === undefined ? undefined : set.list[at];
+    charge(set.work, merge.length >>> 6);
+    const node = keyNode(set.merges, merge);
+    const target = node.at < 0 ? undefined : set.list[node.at];
     const existing = target?.[inAt];
     const incoming = term[inAt];
     if (target !== undefined && existing?.kind === "in" && incoming?.kind === "in") {
-      charge(set.work, existing.values.length + incoming.values.length);
+      charge(set.work, conditionWork(existing) + conditionWork(incoming));
       const values: string[] = [];
       const seen = newSet<string>();
       const lists = [existing.values, incoming.values];
@@ -515,22 +577,32 @@ function add(set: TermSet, term: FilterCondition[]): boolean {
       };
       return true;
     }
-    if (set.list.length >= maxFilterMatches) return false;
-    mapSet(set.merges, merge, set.list.length);
+    if (!room(set, term)) return false;
+    node.at = set.list.length;
     append(set.list, term);
     return true;
   }
   const key = keyOf(term, -1);
-  if (mapGet(set.keys, key) !== undefined) return true;
-  if (set.list.length >= maxFilterMatches) return false;
-  mapSet(set.keys, key, set.list.length);
+  charge(set.work, key.length >>> 6);
+  const node = keyNode(set.keys, key);
+  if (node.at >= 0) return true;
+  if (!room(set, term)) return false;
+  node.at = set.list.length;
   append(set.list, term);
   return true;
 }
 
+/** True if the set can take one more entry; counts its conditions. */
+function room(set: TermSet, term: readonly FilterCondition[]): boolean {
+  if (set.list.length >= maxFilterMatches) return false;
+  set.conditions += term.length;
+  return set.conditions <= maxFilterConditions;
+}
+
 /**
  * The AND of each entry with each alternative, as a new set. Gives "too_complex" if the step
- * would combine more than maxPairs pairs or keep more than maxFilterMatches entries.
+ * would combine more than maxPairs pairs, or keep more than maxFilterMatches entries or more than
+ * maxFilterConditions conditions.
  */
 function product(
   set: TermSet,
