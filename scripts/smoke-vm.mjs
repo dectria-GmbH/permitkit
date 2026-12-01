@@ -140,7 +140,11 @@ const host = await import(new URL("index.js", dist).href);
 const hostTesting = await import(new URL("testing/index.js", dist).href);
 // Inputs built inside the context, so they are its plain objects, not Node's.
 const inContext = (value) => vm.runInContext("JSON.parse", context)(JSON.stringify(value));
-const catalogDefinition = { ticket: { actions: ["read"], scopes: ["queue"] } };
+// Two or more items in every list, in an order that is not sorted, so each sort of 2+ items runs.
+const catalogDefinition = {
+  ticket: { actions: ["write", "read"], scopes: ["queue", "project"], limits: ["count", "amount"] },
+  note: { actions: ["read", "edit"] },
+};
 const policyInput = {
   schema: 2,
   version: "vm",
@@ -151,6 +155,16 @@ const policyInput = {
           id: "g",
           permissions: ["ticket:read"],
           scope: { kind: "match", properties: { queue: ["a"] } },
+          limits: { kind: "unlimited" },
+        },
+      ],
+    },
+    admin: {
+      grants: [
+        {
+          id: "h",
+          permissions: ["ticket:write", "note:read"],
+          scope: { kind: "all" },
           limits: { kind: "unlimited" },
         },
       ],
@@ -169,6 +183,15 @@ function run(api, apiTesting, wrap) {
   const subject = apiTesting.human("u", apiTesting.role("reader", apiTesting.everywhere));
   const request = (queue) =>
     apiTesting.accessRequest(subject, "ticket:read", wrap({ properties: { queue } }));
+  const subjects = {
+    zed: apiTesting.human("z", apiTesting.role("admin", apiTesting.everywhere)),
+    amy: subject,
+  };
+  const cases = wrap([
+    { permission: "ticket:read", properties: { queue: "a" } },
+    { permission: "ticket:write" },
+  ]);
+  const matrix = JSON.stringify(apiTesting.permissionMatrix(policy, subjects, cases));
   const value = wrap({ text: "Grüße 😀 \ud800", list: [1, 2.5, null] });
   return {
     allowed: api.decide(policy, request("a")).outcome,
@@ -176,6 +199,7 @@ function run(api, apiTesting, wrap) {
     catalogDigest: catalog.digest,
     policyDigest: policy.digest,
     requestDigest: api.requestDigest(policy, request("a")),
+    matrix,
     digest: api.digest(value),
     sha256OfCanonical: createHash("sha256").update(api.canonicalJson(value)).digest("hex"),
   };
@@ -184,6 +208,10 @@ const inVm = run(core, testing, inContext);
 const inNode = run(host, hostTesting, (value) => structuredClone(value));
 assert.equal(inVm.allowed, "allow");
 assert.equal(inVm.denied, "scope_mismatch");
+assert.ok(
+  inVm.matrix.indexOf('"subject":"amy"') < inVm.matrix.indexOf('"subject":"zed"'),
+  "matrix order",
+);
 assert.equal(inVm.digest, inVm.sha256OfCanonical, "digest differs from node:crypto");
 assert.deepEqual(inVm, inNode, "results in the context differ from Node");
 console.log("smoke ok: dist loads and decides without process, Buffer or require");

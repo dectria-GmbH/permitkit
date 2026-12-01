@@ -149,11 +149,11 @@ export function contains<T>(list: readonly T[], item: T): boolean {
 
 /**
  * A copy of the list sorted with the comparison, through the captured sort. Hermes has no
- * copying sort method, so the copy is sorted in place. The copy is a new array whose items are own data, so
- * the sort writes only to existing own properties, which no inherited setter or read-only value
- * can catch. The copy grows with append for the same reason. A list of fewer than two items
- * needs no sort. Every item of the result must be an own property: a hole would read through
- * Array.prototype.
+ * copying sort method, so the copy is sorted in place. The copy is a new array whose items are
+ * own data, so the sort writes only to existing own properties, which no inherited setter or
+ * read-only value can catch. The copy grows with append for the same reason. A list of fewer
+ * than two items needs no sort. Every item of the result must be an own property: a hole would
+ * read through Array.prototype.
  */
 export function sorted<T>(list: readonly T[], compare: (left: T, right: T) => number): T[] {
   const copy: T[] = [];

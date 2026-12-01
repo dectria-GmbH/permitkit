@@ -41,9 +41,11 @@ The condition is meant for Hermes only. Under it, permitkit does not capture the
 prototypes on any engine, also on JavaScriptCore or in a web build that sets the condition. A
 verifier result that inherits from them is not checked there. If a future Hermes supports async
 generators, the check stays off under the condition.
+
 permitkit uses no `Array.prototype.toSorted` and no `structuredClone`, which Hermes lacks (measured
 in React Native 0.88 on Hermes bytecode 99). `pnpm smoke` removes both from the context it loads
-`dist` into, and a test scans `src` for them.
+`dist` into, then compiles a catalogue and a policy with several items per list and decides on
+them. A test scans `src` for both names.
 
 Releases from the release workflow carry npm provenance, so `npm audit signatures` can check where
 a version came from. Version 0.1.0 was published manually, without provenance.

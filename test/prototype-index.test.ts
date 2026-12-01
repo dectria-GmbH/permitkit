@@ -1,7 +1,8 @@
 // An accessor or a read-only value on Array.prototype at index 0, 1 or 2, installed after
-// permitkit loads, changes no result. V8's sort writes into the array with ordinary assignments, which such
-// a property could catch: a sorted copy could come back empty, so
-// canonicalJson({ a: 1 }) would fail and every decision was invalid_request. Each case records while
+// permitkit loads, changes no result. permitkit sorts a fresh copy in place, so the sort writes
+// only to own properties; an inherited property must not reach the copy, the keys or the roles.
+// Before, the copying sort wrote a one-item list by assignment and returned it empty, so
+// canonicalJson({ a: 1 }) failed and every decision was invalid_request. Each case records while
 // the property is in place and asserts after it is removed.
 import { describe, expect, it } from "vitest";
 
@@ -40,6 +41,14 @@ const singleRole = {
   },
 } as const;
 const policy = compilePolicy(catalog, singleRole);
+// Two roles, listed out of order, so the sort of two or more items runs under the property.
+const twoRoles = {
+  ...singleRole,
+  roles: {
+    reader: singleRole.roles.reader,
+    admin: singleRole.roles.reader,
+  },
+};
 const request = {
   subject: { type: "human", id: "u", roles: [{ role: "reader", scope: all }], act: null },
   action: { name: "read" },
@@ -68,6 +77,8 @@ function results(): string[] {
   for (let index = 0; index < values.length; index += 1) add(() => canonicalJson(values[index]));
   add(() => decide(policy, request));
   add(() => compilePolicy(catalog, singleRole).digest);
+  add(() => compilePolicy(catalog, twoRoles).digest);
+  add(() => canonicalJson({ b: 1, a: 2, c: 3 }));
   return found;
 }
 
