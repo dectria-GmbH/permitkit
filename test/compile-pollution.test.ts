@@ -59,7 +59,7 @@ const cases: [target: string, method: string, valid: string][] = [
   ["Array", "forEach", "compiled"],
   ["Array", "join", "compiled"],
   // Called through a copy captured at load. Until then the compile failed with policy_invalid.
-  ["Array", "toSorted", "compiled"],
+  ["Array", "sort", "compiled"],
   ["Set", "has", "compiled"],
 ];
 

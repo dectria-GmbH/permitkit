@@ -48,7 +48,7 @@ const setHasMethod = Set.prototype.has;
 const setAddMethod = Set.prototype.add;
 const mapGetMethod = Map.prototype.get;
 const mapSetMethod = Map.prototype.set;
-const toSortedMethod = Array.prototype.toSorted;
+const sortMethod = Array.prototype.sort;
 const regExpExecMethod = RegExp.prototype.exec;
 const sliceMethod = String.prototype.slice;
 const indexOfMethod = String.prototype.indexOf;
@@ -148,29 +148,29 @@ export function contains<T>(list: readonly T[], item: T): boolean {
 }
 
 /**
- * A copy of the list sorted with the comparison, through the captured toSorted. V8 writes the
- * item of a one-item list with an ordinary assignment, which an accessor or a read-only value
- * on Array.prototype[0] catches, so a list of fewer than two items is copied with append. Every
- * item of the result must be an own property: a hole would read through Array.prototype.
+ * A copy of the list sorted with the comparison, through the captured sort. Hermes has no
+ * copying sort method, so the copy is sorted in place. The copy is a new array whose items are own data, so
+ * the sort writes only to existing own properties, which no inherited setter or read-only value
+ * can catch. The copy grows with append for the same reason. A list of fewer than two items
+ * needs no sort. Every item of the result must be an own property: a hole would read through
+ * Array.prototype.
  */
 export function sorted<T>(list: readonly T[], compare: (left: T, right: T) => number): T[] {
-  if (list.length < 2) {
-    const copy: T[] = [];
-    for (let index = 0; index < list.length; index += 1) {
-      // The index is below the length, so the item is an item of the list.
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      append(copy, list[index] as T);
-    }
-    return copy;
+  const copy: T[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    // The index is below the length, so the item is an item of the list.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    append(copy, list[index] as T);
   }
-  const result: unknown = apply(toSortedMethod, list, [compare]);
+  if (copy.length < 2) return copy;
+  const result: unknown = apply(sortMethod, copy, [compare]);
   if (!isArray(result) || result.length !== list.length) {
     throw new TypeError("The list could not be sorted.");
   }
   for (let index = 0; index < result.length; index += 1) {
     if (!hasOwn(result, index)) throw new TypeError("The list could not be sorted.");
   }
-  // toSorted returns the same items in a new array.
+  // sort returns the same array, with the same items in a new order.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return result as T[];
 }

@@ -7,6 +7,7 @@
  */
 
 import { compareText } from "../canonical.js";
+import { sorted } from "../intrinsics.js";
 import { decide, explain, permissionOf, type Decision, type Outcome } from "../decide.js";
 import type { CompiledPolicy, Limits, Scope } from "../policy.js";
 import type { ReasonCode } from "../reasons.js";
@@ -159,7 +160,7 @@ export function permissionMatrix(
   now: string = fixedNow,
 ): MatrixRow[] {
   const rows: MatrixRow[] = [];
-  for (const label of Object.keys(subjects).toSorted(compareText)) {
+  for (const label of sorted(Object.keys(subjects), compareText)) {
     const subject = subjects[label];
     if (subject === undefined) continue;
     for (const item of cases) {

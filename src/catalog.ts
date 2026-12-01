@@ -1,6 +1,14 @@
 import { compareText, digest } from "./canonical.js";
 import { PermitkitError, type PolicyIssue } from "./errors.js";
-import { indexOfText, mapGet, setHas, sliceText, weakSetAdd, weakSetHas } from "./intrinsics.js";
+import {
+  indexOfText,
+  mapGet,
+  setHas,
+  sliceText,
+  sorted,
+  weakSetAdd,
+  weakSetHas,
+} from "./intrinsics.js";
 
 const namePattern = /^[a-z][a-z0-9_-]*$/;
 
@@ -97,16 +105,16 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
       type,
       Object.freeze({
         type,
-        actions: Object.freeze([...lists.actions].toSorted(compareText)),
-        scopes: Object.freeze([...lists.scopes].toSorted(compareText)),
-        limits: Object.freeze([...lists.limits].toSorted(compareText)),
+        actions: Object.freeze(sorted([...lists.actions], compareText)),
+        scopes: Object.freeze(sorted([...lists.scopes], compareText)),
+        limits: Object.freeze(sorted([...lists.limits], compareText)),
       }),
     );
     for (const action of lists.actions) permissions.add(`${type}:${action}`);
     normalized[type] = {
-      actions: [...lists.actions].toSorted(compareText),
-      scopes: [...lists.scopes].toSorted(compareText),
-      limits: [...lists.limits].toSorted(compareText),
+      actions: sorted([...lists.actions], compareText),
+      scopes: sorted([...lists.scopes], compareText),
+      limits: sorted([...lists.limits], compareText),
     };
   }
 
@@ -118,9 +126,9 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
   }
 
   const catalog: Catalog = Object.freeze({
-    permissions: Object.freeze([...permissions].toSorted(compareText)),
+    permissions: Object.freeze(sorted([...permissions], compareText)),
     resources: Object.freeze(
-      [...resources.keys()].toSorted(compareText).map((type) => resources.get(type)!),
+      sorted([...resources.keys()], compareText).map((type) => resources.get(type)!),
     ),
     digest: digest(normalized),
     // Both run on the decision path, so they call the methods captured at load.

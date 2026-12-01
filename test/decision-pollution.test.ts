@@ -100,7 +100,7 @@ const cases: [label: string, target: object, key: string, value: unknown, expect
   ['Object.prototype["1"] read-only', Object.prototype, "1", "x", granted],
   // Captured at load or not called, so the decision holds.
   ["Array.prototype.join = 1", Array.prototype, "join", 1, granted],
-  ["Array.prototype.toSorted = 1", Array.prototype, "toSorted", 1, granted],
+  ["Array.prototype.sort = 1", Array.prototype, "sort", 1, granted],
   ["JSON.stringify = 1", JSON, "stringify", 1, granted],
   ["Set.prototype.has = 1", Set.prototype, "has", 1, granted],
   ["Set.prototype.add = 1", Set.prototype, "add", 1, granted],

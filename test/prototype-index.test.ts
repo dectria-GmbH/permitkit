@@ -1,7 +1,7 @@
 // An accessor or a read-only value on Array.prototype at index 0, 1 or 2, installed after
-// permitkit loads, changes no result. V8's toSorted writes the item of a one-item array with an
-// ordinary assignment, which such a property catches: the sorted copy came back empty, so
-// canonicalJson({ a: 1 }) failed and every decision was invalid_request. Each case records while
+// permitkit loads, changes no result. V8's sort writes into the array with ordinary assignments, which such
+// a property could catch: a sorted copy could come back empty, so
+// canonicalJson({ a: 1 }) would fail and every decision was invalid_request. Each case records while
 // the property is in place and asserts after it is removed.
 import { describe, expect, it } from "vitest";
 

@@ -78,6 +78,15 @@ for (const text of ["", "abc", "Grüße", "😀 𝔘", "a\ud800b", "\udc00", "x\
     `encoding of ${JSON.stringify(text)}`,
   );
 }
+// 2b. Remove what Hermes lacks, so a use of it in dist fails at load or at the first call. Measured
+// on a React Native app: Array.prototype.toSorted and structuredClone are undefined there.
+for (const [name, source] of [
+  ["Array.prototype.toSorted", "delete Array.prototype.toSorted"],
+  ["structuredClone", "delete globalThis.structuredClone"],
+]) {
+  vm.runInContext(source, context);
+  assert.equal(vm.runInContext(`typeof ${name}`, context), "undefined", `${name} in the context`);
+}
 const modules = new Map();
 // A `#` import takes its "default" target in package.json: workerd sets no react-native condition.
 const packageImports = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).imports;

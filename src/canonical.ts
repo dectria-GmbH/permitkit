@@ -3,7 +3,7 @@ import { hasInternalSlots, isProxy } from "./plain.js";
 import { sha256Hex } from "./sha256.js";
 
 // Every built-in that a call reads is captured when the module loads. Caller code that replaces
-// one later (a patched Array.prototype.toSorted that drops keys, a replaced JSON.stringify) would
+// one later (a patched Array.prototype.sort that drops keys, a replaced JSON.stringify) would
 // otherwise change the canonical form, and with it every digest that an approval binds to. The
 // per-call code uses no array methods, iterators or for-of: strings are built by concatenation.
 const apply = Reflect.apply;
@@ -19,7 +19,7 @@ const objectPrototype: unknown = Object.prototype;
 const arrayPrototype: unknown = Array.prototype;
 // Called with apply on a fresh array, never unbound.
 // oxlint-disable-next-line typescript/unbound-method
-const toSorted = Array.prototype.toSorted;
+const sort = Array.prototype.sort;
 const SetConstructor = Set;
 // oxlint-disable-next-line typescript/unbound-method
 const setHas = Set.prototype.has;
@@ -145,11 +145,10 @@ function serializeObject(object: object, seen: Set<object>): string {
     if (ownKeys.length !== keys.length) {
       return notCanonical("Symbol and non-enumerable keys have no JSON form.");
     }
-    // Keys plus index access, no [key, value] destructuring (see detach in bounds.ts). V8's
-    // toSorted writes the item of a one-item array with an ordinary assignment, which an
-    // accessor or a read-only value on Array.prototype[0] catches. Fewer than two keys need no
-    // sort, and the fresh array from Object.keys holds them as own data.
-    const sorted: unknown = keys.length < 2 ? keys : apply(toSorted, keys, [compareText]);
+    // Keys plus index access, no [key, value] destructuring (see detach in bounds.ts). The
+    // fresh array from Object.keys holds the keys as own data, so the in-place sort writes only to
+    // own properties. Fewer than two keys need no sort.
+    const sorted: unknown = keys.length < 2 ? keys : apply(sort, keys, [compareText]);
     if (!isArray(sorted) || sorted.length !== keys.length) {
       return notCanonical("The keys could not be sorted.");
     }

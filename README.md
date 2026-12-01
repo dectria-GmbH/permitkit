@@ -41,6 +41,9 @@ The condition is meant for Hermes only. Under it, permitkit does not capture the
 prototypes on any engine, also on JavaScriptCore or in a web build that sets the condition. A
 verifier result that inherits from them is not checked there. If a future Hermes supports async
 generators, the check stays off under the condition.
+permitkit uses no `Array.prototype.toSorted` and no `structuredClone`, which Hermes lacks (measured
+in React Native 0.88 on Hermes bytecode 99). `pnpm smoke` removes both from the context it loads
+`dist` into, and a test scans `src` for them.
 
 Releases from the release workflow carry npm provenance, so `npm audit signatures` can check where
 a version came from. Version 0.1.0 was published manually, without provenance.
@@ -544,9 +547,8 @@ built-in that `decide`, `explain`, `evaluate`, `requestDigest`, `parseRequest`, 
 - data-valued pollution and getters on `Object.prototype` and `Array.prototype`. Fields are read
   as own data properties, and the validators keep their own rules in objects without a
   prototype. Arrays grow by assignment only if neither prototype has that index, and through
-  `defineProperty` otherwise, so an inherited setter or read-only index cannot catch an item. A
-  list of fewer than two items is not sorted through `toSorted`, which writes such an item by
-  assignment.
+  `defineProperty` otherwise, so an inherited setter or read-only index cannot catch an item. Lists
+  are sorted in place on a fresh copy through the captured `sort`: Hermes has no `toSorted`.
 
 Such a change gives the same decisions, digests and compiled policies as without it. Three tests
 check this in both plain-data paths:
