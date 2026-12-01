@@ -536,6 +536,10 @@ expired agent grant, give `none` with the reason. If the filter would get too la
 `scopeFilter()` returns `per_row`: call `decide()` for each row instead. Treat any kind you do not
 know as `per_row`.
 
+If you add your own conditions, wrap the OR of the entries in parentheses, for example
+`WHERE tenant_id = $1 AND (e1 OR e2)`. Without them `AND` binds tighter than `OR`, and the rows of
+`e2` pass for every tenant.
+
 Apply the filter with bound parameters and a fixed map from property names to columns, never by
 building SQL text from it. The database must compare values the way permitkit does: exact string
 comparison, finite numbers. See

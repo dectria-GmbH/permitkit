@@ -7,6 +7,7 @@ import {
   decideActions,
   defineCatalog,
   PermitkitError,
+  scopeFilter,
 } from "../src/index.js";
 import { accessRequest, everywhere, human, role } from "../src/testing/index.js";
 import { policy } from "./fixtures.js";
@@ -321,4 +322,96 @@ describe("decideActions against one decide() per action", { timeout: 120_000 }, 
   function repeat(run: () => unknown): void {
     for (let index = 0; index < iterations; index += 1) run();
   }
+});
+
+describe(`scopeFilter on wide entries (${expectedRuntime} project)`, () => {
+  /**
+   * Merging the conditions of one entry took time quadratic in their number, outside the work
+   * bound: 256 role assignments and an agent grant entry with 990 properties cost about 1.8 s of
+   * CPU, over 400 times decide() on the same query. Both sides are measured in the same run, so that
+   * load on the machine changes both.
+   */
+  const ratio = 200;
+  const slackMs = 100;
+  const rounds = 3;
+  const catalog = defineCatalog({
+    t: { actions: ["read"], scopes: ["region", "dept"], limits: ["amount"] },
+  });
+  const compiled = compilePolicy(catalog, {
+    schema: 2,
+    version: "wide",
+    roles: {
+      r: {
+        grants: [
+          {
+            id: "g",
+            permissions: ["t:read"],
+            scope: { kind: "all" },
+            limits: { kind: "unlimited" },
+          },
+        ],
+      },
+    },
+    denies: [
+      { id: "d", permissions: ["t:read"], scope: { kind: "match", properties: { dept: ["x"] } } },
+    ],
+    approvalRules: [
+      {
+        id: "ap",
+        permissions: ["t:read"],
+        approvers: 1,
+        expiresInSeconds: 3600,
+        when: { kind: "threshold", properties: { amount: { gte: 100 } } },
+        eligibleApprovers: { kind: "permission" },
+        requireProof: false,
+      },
+    ],
+    separationOfDuties: {
+      requesterNeverApprovesSameType: false,
+      exclusiveRequestAndApproveRoles: false,
+    },
+  });
+  const wide: Record<string, string[]> = {};
+  for (let i = 0; i < 990; i += 1) wide[`p${i}`] = ["v"];
+  const roles = Array.from({ length: 256 }, (_, i) => ({
+    role: "r",
+    scope: { kind: "match", properties: { region: [`x${i}`], q: [`y${i}`] } },
+  }));
+  const grant = {
+    id: "g",
+    principalId: "u",
+    principalType: "human",
+    agentId: "ag",
+    entries: [
+      {
+        permissions: ["t:read"],
+        scope: { kind: "match", properties: wide },
+        limits: { kind: "unlimited" },
+      },
+    ],
+    notBefore: null,
+    expiresAt: "2027-01-01T00:00:00Z",
+    revokedAt: null,
+  };
+  const query = {
+    subject: { type: "human", id: "u", roles, act: { type: "agent", id: "ag", grant, act: null } },
+    action: { name: "read" },
+    resource: { type: "t" },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  };
+
+  it("costs about what decide() costs on the same query", { timeout: 120_000 }, () => {
+    const request = { ...query, resource: { type: "t", id: "r1", properties: { region: "x0" } } };
+    expect(scopeFilter(compiled, query).kind).toBe("per_row");
+    let decideMs = Infinity;
+    let filterMs = Infinity;
+    for (let round = 0; round < rounds; round += 1) {
+      decideMs = Math.min(decideMs, timed(() => decide(compiled, request)).ms);
+      filterMs = Math.min(filterMs, timed(() => scopeFilter(compiled, query)).ms);
+    }
+    expect(
+      filterMs,
+      `scopeFilter ${filterMs.toFixed(1)} ms, decide ${decideMs.toFixed(1)} ms of CPU`,
+    ).toBeLessThanOrEqual(ratio * decideMs + slackMs);
+  });
 });

@@ -305,6 +305,8 @@ function conjunction(
 interface PropertyState {
   text: boolean;
   number: boolean;
+  /** The `in` or `not_in` conditions on this property, in input order. */
+  strings: FilterCondition[];
   /** Allowed strings, or null for any string. */
   allowed: Set<string> | null;
   excluded: Set<string>;
@@ -329,6 +331,7 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
       state = {
         text: false,
         number: false,
+        strings: [],
         allowed: null,
         excluded: newSet<string>(),
         min: null,
@@ -340,6 +343,7 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
     }
     if (condition.kind === "in") {
       state.text = true;
+      append(state.strings, condition);
       const next = newSet<string>();
       for (let item = 0; item < condition.values.length; item += 1) {
         const value = condition.values[item];
@@ -349,6 +353,7 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
       state.allowed = next;
     } else if (condition.kind === "not_in") {
       state.text = true;
+      append(state.strings, condition);
       for (let item = 0; item < condition.values.length; item += 1) {
         const value = condition.values[item];
         if (value === undefined) throw new Error("A condition could not be read.");
@@ -389,14 +394,14 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
     if (state.text) {
       if (state.allowed !== null) {
         const values: string[] = [];
-        // A Set keeps insertion order; read it through the names of the conditions instead of
-        // an iterator, which a replaced Set.prototype method could answer.
-        collect(conditions, property, state, values);
+        // A Set keeps insertion order; read it through the conditions of the property instead
+        // of an iterator, which a replaced Set.prototype method could answer.
+        collect(state, values);
         if (values.length === 0) return null;
         append(result, { property, kind: "in", values: sorted(values, compareText) });
       } else {
         const values: string[] = [];
-        collect(conditions, property, state, values);
+        collect(state, values);
         if (values.length === 0) throw new Error("A not_in condition has no values.");
         append(result, { property, kind: "not_in", values: sorted(values, compareText) });
       }
@@ -423,19 +428,15 @@ function finiteOrNull(value: number | null): boolean {
 
 /**
  * The string values of one merged property, each once: for `in`, the allowed values that are
- * not excluded; for `not_in`, the excluded values. Walks the condition lists by index.
+ * not excluded; for `not_in`, the excluded values. Walks the conditions of the property by index.
  */
-function collect(
-  conditions: readonly FilterCondition[],
-  property: string,
-  state: PropertyState,
-  values: string[],
-): void {
+function collect(state: PropertyState, values: string[]): void {
+  const conditions = state.strings;
   const seen = newSet<string>();
   const allowed = state.allowed;
   for (let index = 0; index < conditions.length; index += 1) {
     const condition = conditions[index];
-    if (condition === undefined || condition.property !== property) continue;
+    if (condition === undefined) continue;
     const wanted = allowed === null ? "not_in" : "in";
     if (condition.kind !== wanted) continue;
     for (let item = 0; item < condition.values.length; item += 1) {
@@ -476,6 +477,9 @@ function hasEmpty(set: TermSet): boolean {
  * Returns false if the set would hold more than maxFilterMatches entries.
  */
 function add(set: TermSet, term: FilterCondition[]): boolean {
+  // An entry over the bound can never be returned: stop before the work of merging it.
+  if (term.length > maxFilterConditions) return false;
+  charge(set.work, term.length);
   let inAt = -1;
   let inCount = 0;
   for (let index = 0; index < term.length; index += 1) {
