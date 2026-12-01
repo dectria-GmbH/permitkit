@@ -41,13 +41,15 @@ const singleRole = {
   },
 } as const;
 const policy = compilePolicy(catalog, singleRole);
-// Two roles, listed out of order, so the sort of two or more items runs under the property.
-const twoRoles = {
+// Three roles, listed out of order, each with its own grant id, so the sort of three items runs
+// under the property and touches indexes 0, 1 and 2.
+function roleWith(id: string) {
+  const [grant] = singleRole.roles.reader.grants;
+  return { grants: [{ ...grant, id }] };
+}
+const manyRoles = {
   ...singleRole,
-  roles: {
-    reader: singleRole.roles.reader,
-    admin: singleRole.roles.reader,
-  },
+  roles: { reader: roleWith("g"), owner: roleWith("h"), admin: roleWith("i") },
 };
 const request = {
   subject: { type: "human", id: "u", roles: [{ role: "reader", scope: all }], act: null },
@@ -77,7 +79,7 @@ function results(): string[] {
   for (let index = 0; index < values.length; index += 1) add(() => canonicalJson(values[index]));
   add(() => decide(policy, request));
   add(() => compilePolicy(catalog, singleRole).digest);
-  add(() => compilePolicy(catalog, twoRoles).digest);
+  add(() => compilePolicy(catalog, manyRoles).digest);
   add(() => canonicalJson({ b: 1, a: 2, c: 3 }));
   return found;
 }
@@ -93,6 +95,7 @@ describe("a property on Array.prototype at a low index", () => {
   it("the clean run grants and serializes", () => {
     expect(clean[0]).toBe(stringify('{"a":1}'));
     expect(clean[values.length]).toContain('"outcome":"allow"');
+    expect(clean.filter((text) => text.includes("threw"))).toEqual([]);
   });
 
   for (const index of ["0", "1", "2"]) {
