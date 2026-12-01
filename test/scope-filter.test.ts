@@ -559,6 +559,83 @@ describe("scopeFilter() work bound", () => {
   });
 });
 
+describe("scopeFilter() with keys over 8,192 characters", () => {
+  // Entry keys are looked up in pieces of 8,192 characters. A value holds at most 4,096
+  // characters, so a key of that size needs a list of values. `listA` and `listB` differ only in
+  // their last value, which differs only in its last character: the keys of two entries that
+  // hold them differ only after the first piece.
+  const common = ["1", "2"].map((end) => `${"L".repeat(4000)}${end}`);
+  const [la, lb, lc] = ["a", "b", "c"].map((end) => `${"L".repeat(4000)}${end}`) as [
+    string,
+    string,
+    string,
+  ];
+  const listA = [...common, la];
+  const listB = [...common, lb];
+
+  /** Checks the filter against decide() for each team and owner, and returns the filter. */
+  function compared(input: PolicyInput, subject: Subject): ScopeFilter {
+    const compiled = compilePolicy(catalog, input);
+    const query = filterQuery(subject) as ScopeFilterQuery;
+    const filter = scopeFilter(compiled, query);
+    expect(filter.kind).toBe("any");
+    const teamValues = ["a", "b", la, lb, lc];
+    const ownerValues = [undefined, "u1", "u2", la, lb, lc];
+    for (const team of teamValues) {
+      for (const owner of ownerValues) {
+        const properties: Record<string, Scalar> = { team };
+        if (owner !== undefined) properties["owner"] = owner;
+        const decision = decide(compiled, requestFor(query, properties));
+        expect(admits(filter, properties), `${team.slice(-1)} ${String(owner).slice(-2)}`).toBe(
+          decision.allowed,
+        );
+      }
+    }
+    return filter;
+  }
+
+  it("keeps two entries whose keys differ only after the first piece", () => {
+    const subject: Subject = {
+      type: "human",
+      id: "u1",
+      roles: [listA, listB].map((team) => ({
+        role: "member",
+        scope: { kind: "match" as const, properties: { team, owner: ["u1"] } },
+      })),
+      act: null,
+    };
+    const filter = compared(reader, subject);
+    expect(filter.kind === "any" && filter.matches.length).toBe(2);
+  });
+
+  it("merges entries whose merge keys are equal and longer than the first piece", () => {
+    const denies = [
+      {
+        id: "d0",
+        permissions: ["doc:read"],
+        scope: { kind: "match" as const, properties: { owner: listA, team: ["x"] } },
+      },
+    ];
+    const subject: Subject = {
+      type: "human",
+      id: "u1",
+      roles: ["a", "b"].map((team) => ({
+        role: "member",
+        scope: { kind: "match" as const, properties: { team: [team] } },
+      })),
+      act: null,
+    };
+    const filter = compared({ ...reader, denies }, subject);
+    const withOwner =
+      filter.kind === "any"
+        ? filter.matches.filter((match) =>
+            match.some((condition) => condition.property === "owner"),
+          )
+        : [];
+    expect(withOwner.length).toBe(1);
+  });
+});
+
 describe("scopeFilter() input", () => {
   const subject: Subject = {
     type: "human",

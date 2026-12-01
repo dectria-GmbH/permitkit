@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJson,
   compilePolicy,
+  type CompiledPolicy,
   decide,
   decideActions,
   defineCatalog,
@@ -324,6 +325,16 @@ describe("decideActions against one decide() per action", { timeout: 120_000 }, 
   }
 });
 
+/** A query for one subject with the given role assignments and no agent grant. */
+function assigned(assignments: object[]): object {
+  return {
+    subject: { type: "human", id: "u", roles: assignments, act: null },
+    action: { name: "read" },
+    resource: { type: "t" },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  };
+}
+
 describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
   /**
    * The filter must cost about what decide() costs on the same query. Both sides are measured in
@@ -337,7 +348,16 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
    *   characters by its length only, so the entry keys of one length were compared in full.
    * Measured after the fix on a loaded machine: about 17 ms, 90 ms and 185 ms, at most 5 times
    * decide(). The limit of 20 times decide() plus 50 ms is at least 7 times each measurement, and
-   * each case on 6f5314b is at least 3 times over it.
+   * each of these cases on 6f5314b is over it by at least 2.8 times (measured 2.8, 10.8 and 5.6).
+   *
+   * Three more cases cover work that the first three do not reach:
+   * - 256 assignments that each scope two short values, under a grant scope of 12 values of 4,096
+   *   characters. All 256 entry keys share about 49,000 characters and have one length, so
+   *   without the key trie V8 hashes them by length only and compares them character by character.
+   *   The result is `any`, which the cases above never reach.
+   * - Roles with thousands of grants that apply but add no condition: on 63a7a85 every grant of
+   *   every assignment was visited without a charge, about 1 s of CPU against 1 ms for decide().
+   * - Grants that list only other permissions: the same, in the permission scan.
    */
   const ratio = 20;
   const slackMs = 50;
@@ -425,21 +445,142 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
   for (let i = 0; i < 5; i += 1) {
     longLists[`p${i}`] = Array.from({ length: 1000 }, (_, j) => `${i}-${j}-`.padEnd(4096, "w"));
   }
-  const cases: [string, Record<string, string[]>][] = [
-    ["990 properties", manyProperties],
-    ["990 properties of 4,096 characters", longValues],
-    ["5 properties of 1,000 values of 4,096 characters", longLists],
+
+  interface Case {
+    label: string;
+    policy: CompiledPolicy;
+    query: object;
+    kind: string;
+    /** The properties of the resource that decide() is timed on. */
+    resource: Record<string, string>;
+  }
+
+  const wideCases: Case[] = (
+    [
+      ["990 properties", manyProperties],
+      ["990 properties of 4,096 characters", longValues],
+      ["5 properties of 1,000 values of 4,096 characters", longLists],
+    ] as const
+  ).map(([label, wide]) => ({
+    label,
+    policy: compiled,
+    query: queryWith(wide),
+    kind: "per_row",
+    resource: { region: "x0" },
+  }));
+
+  const noSeparation = {
+    requesterNeverApprovesSameType: false,
+    exclusiveRequestAndApproveRoles: false,
+  };
+  const everywhereGrant = {
+    permissions: ["t:read"],
+    scope: { kind: "all" as const },
+    limits: { kind: "unlimited" as const },
+  };
+
+  /** Short entries under a grant scope with long values: only the key trie keeps this cheap. */
+  function trieCase(): Case {
+    const longScope = Array.from({ length: 12 }, (_, i) => String(i).padEnd(4096, "L"));
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read"], scopes: ["p", "q", "r"] } }),
+      {
+        schema: 2,
+        version: "trie",
+        roles: {
+          r: {
+            grants: [
+              {
+                ...everywhereGrant,
+                id: "g",
+                scope: { kind: "match", properties: { p: longScope } },
+              },
+            ],
+          },
+        },
+        denies: [],
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    const assignments = Array.from({ length: 256 }, (_, i) => ({
+      role: "r",
+      scope: {
+        kind: "match",
+        properties: {
+          q: [`x${String(i).padStart(3, "0")}`],
+          r: [`y${String(i).padStart(3, "0")}`],
+        },
+      },
+    }));
+    return {
+      label: "256 entries that share 49,000 characters of key",
+      policy: built,
+      query: assigned(assignments),
+      kind: "any",
+      resource: { p: longScope[0] ?? "", q: "x000", r: "y000" },
+    };
+  }
+
+  /**
+   * Roles with many grants. With `otherActions` 0, every grant lists the queried permission and
+   * adds no condition. Otherwise the first grant of each role covers the query and the others
+   * list `otherActions` other permissions.
+   */
+  function grantScanCase(
+    label: string,
+    roleCount: number,
+    grantCount: number,
+    otherActions: number,
+  ): Case {
+    const actions = ["read", ...Array.from({ length: otherActions }, (_, i) => `a${i}`)];
+    const others = actions.slice(1).map((action) => `t:${action}`);
+    const grantsOf = (index: number) =>
+      Array.from({ length: grantCount }, (_, i) => ({
+        ...everywhereGrant,
+        id: `g${index}-${i}`,
+        permissions: i === 0 || others.length === 0 ? ["t:read"] : others,
+      }));
+    const byName = Object.fromEntries(
+      Array.from({ length: roleCount }, (_, index) => [`r${index}`, { grants: grantsOf(index) }]),
+    );
+    const built = compilePolicy(defineCatalog({ t: { actions, scopes: ["region"] } }), {
+      schema: 2,
+      version: "scan",
+      roles: byName,
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const assignments = Array.from({ length: 256 }, (_, i) => ({
+      role: `r${i % roleCount}`,
+      scope: { kind: "all" },
+    }));
+    return {
+      label,
+      policy: built,
+      query: assigned(assignments),
+      kind: "per_row",
+      resource: { region: "x" },
+    };
+  }
+
+  const cases: Case[] = [
+    ...wideCases,
+    trieCase(),
+    grantScanCase("4 roles of 5,000 grants without conditions", 4, 5000, 0),
+    grantScanCase("1,700 grants that list 135 other permissions", 1, 1700, 135),
   ];
 
-  it.each(cases)("costs about what decide() costs: %s", (label, wide) => {
-    const query = queryWith(wide);
-    const request = { ...query, resource: { type: "t", id: "r1", properties: { region: "x0" } } };
-    expect(scopeFilter(compiled, query).kind).toBe("per_row");
+  it.each(cases)("costs about what decide() costs: $label", (item) => {
+    const { policy: compiledPolicy, query, kind, resource, label } = item;
+    const request = { ...query, resource: { type: "t", id: "r1", properties: resource } };
+    expect(scopeFilter(compiledPolicy, query).kind).toBe(kind);
     let decideMs = Infinity;
     let filterMs = Infinity;
     for (let round = 0; round < rounds; round += 1) {
-      decideMs = Math.min(decideMs, timed(() => decide(compiled, request)).ms);
-      filterMs = Math.min(filterMs, timed(() => scopeFilter(compiled, query)).ms);
+      decideMs = Math.min(decideMs, timed(() => decide(compiledPolicy, request)).ms);
+      filterMs = Math.min(filterMs, timed(() => scopeFilter(compiledPolicy, query)).ms);
     }
     expect(
       filterMs,

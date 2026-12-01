@@ -398,12 +398,19 @@ other type it matches no row.
 
 Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFilterConditions`
 (4,096) conditions over all entries, both also while the filter is built, and a work bound of
-1,000,000 units per call: one unit per condition and per value merged, and one more for each 64
-characters of a property name, a value or an internal entry key. Entries that differ only
+1,000,000 units per call. A unit is charged for each role grant and agent grant entry that the
+call visits, also one that gives no entry, and for each permission compared in it; 16 units for
+each conjunction of conditions that it builds; one unit per condition and per value merged; and
+one more for each 64 characters of a property name, a value or an internal entry key. The bound
+is a cap on the work of `scopeFilter()`, not a multiple of the cost of `decide()`: `decide()` stops
+at the first grant that covers a resource and can cost far less than the cap on the same input.
+Measured example: the most expensive inputs that we found use the whole bound and cost about 100 to
+250 ms of CPU on a recent laptop. Entries that differ only
 in the values of their one `in` condition are merged into one entry, so many role assignments
 that each scope one value of the same property give one entry. Each deny rule that applies with
 `n` scope properties can multiply the number of entries by `n`. Over a bound, the result is
-`per_row`. Because the bounds hold while the filter is built, the result can be `per_row` where
+`per_row`, also where the roles of the request hold so many grants that visiting them uses the
+work bound. Because the bounds hold while the filter is built, the result can be `per_row` where
 a later step would have dropped entries (for example entries that the agent grant contradicts),
 or where an entry without conditions would have given `all`.
 

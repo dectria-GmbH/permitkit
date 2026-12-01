@@ -80,8 +80,9 @@ export const maxFilterConditions = 4096;
 /** Most pairs that one step of the build combines, before entries are merged. */
 const maxPairs = 65_536;
 /**
- * Most work units that one call spends, summed over every step: one per condition and per value,
- * and one more per 64 characters of a property name, a value or an entry key.
+ * Most work units that one call spends, summed over every step: one per grant or agent grant
+ * entry visited and one per permission compared, one per conjunction, one per condition and per
+ * value, and one more per 64 characters of a property name, a value or an entry key.
  */
 const maxWork = 1_000_000;
 
@@ -106,6 +107,13 @@ function charge(work: Work, amount: number): void {
 function textWork(text: string): number {
   return 1 + (text.length >>> 6);
 }
+
+/**
+ * The work units of one conjunction before its conditions: it builds the merge state, sorts the
+ * names and keys the term, also if the term has no conditions. Sized so that a grant that gives
+ * no entry costs about as much CPU per unit as the other steps.
+ */
+const conjunctionWork = 16;
 
 /** The work units of one condition: its property name and each of its values. */
 function conditionWork(condition: FilterCondition): number {
@@ -211,7 +219,11 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
     if (role === undefined) continue;
     for (let grantIndex = 0; grantIndex < role.grants.length; grantIndex += 1) {
       const grant = role.grants[grantIndex];
-      if (grant === undefined || !contains(grant.permissions, permission)) continue;
+      if (grant === undefined) continue;
+      // One unit for the visit and one for each permission compared, also if the grant does not
+      // apply: a role can hold thousands of grants that never produce an entry.
+      charge(work, 1 + grant.permissions.length);
+      if (!contains(grant.permissions, permission)) continue;
       granted = true;
       const term = conjunction(work, [
         coverConditions(assignment.scope),
@@ -234,7 +246,9 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
     const entries = termSet(work);
     for (let index = 0; index < agentGrant.entries.length; index += 1) {
       const entry = agentGrant.entries[index];
-      if (entry === undefined || !contains(entry.permissions, permission)) continue;
+      if (entry === undefined) continue;
+      charge(work, 1 + entry.permissions.length);
+      if (!contains(entry.permissions, permission)) continue;
       const term = conjunction(work, [coverConditions(entry.scope), limitConditions(entry.limits)]);
       if (term !== null && !add(entries, term)) return perRow();
     }
@@ -307,6 +321,7 @@ function conjunction(
   work: Work,
   parts: readonly (readonly FilterCondition[] | null)[],
 ): FilterCondition[] | null {
+  charge(work, conjunctionWork);
   const all: FilterCondition[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index];
