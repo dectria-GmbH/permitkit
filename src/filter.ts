@@ -83,12 +83,13 @@ const maxPairs = 65_536;
 /**
  * Most work units that one call spends, summed over every step: one per grant or agent grant entry
  * visited and one per permission compared, conjunctionWork per conjunction, one per condition and
- * per value, one more per 64 characters of a property name, a value or an entry key, and 2 log2(n)
- * times the units of a scope value list of n values to sort it once. The steps that decide() also
+ * per value, one more per 64 characters of a property name, a value or an entry key, and
+ * (1 + 2 log2(n)) times the units of a scope condition on a list of n values to build and sort it
+ * once. The steps that decide() also
  * runs on every call are not charged: the checks before the deny rules, the deny rule pass and the
  * separation of duties check.
  */
-const maxWork = 1_000_000;
+const maxWork = 500_000;
 
 /** The work a call may still do. Each call has its own. */
 interface Work {
@@ -324,8 +325,9 @@ interface GrantParts {
 }
 
 /**
- * The conditions with the values of each `in` and `not_in` condition sorted, charged for the
- * comparisons of each sort: about n log2 n of them, each of which reads two values up to twice
+ * The conditions with the values of each `in` and `not_in` condition sorted. Every condition is
+ * charged once for building it, also a list of one value, and a list is charged for the
+ * comparisons of its sort: about n log2 n of them, each of which reads two values up to twice
  * (compareText tests `<` and then `>`). Every later conjunction gets the lists sorted, and the
  * sorts in canonical() and add() pass sorted runs with about one comparison per value.
  */
@@ -336,10 +338,15 @@ function presorted(work: Work, conditions: FilterCondition[] | null): FilterCond
     const condition = conditions[index];
     if (condition === undefined) throw new Error("A condition could not be read.");
     if (condition.kind !== "in" && condition.kind !== "not_in") {
+      charge(work, conditionWork(condition));
       append(result, condition);
       continue;
     }
-    charge(work, 2 * conditionWork(condition) * log2Ceiling(condition.values.length));
+    charge(work, conditionWork(condition) * (1 + 2 * log2Ceiling(condition.values.length)));
+    if (condition.values.length < 2) {
+      append(result, condition);
+      continue;
+    }
     const values = sorted(condition.values, compareText);
     append(result, { property: condition.property, kind: condition.kind, values });
   }

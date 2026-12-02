@@ -549,13 +549,13 @@ describe("scopeFilter() work bound", { timeout: 60_000 }, () => {
       roles: Array.from({ length: count }, () => member),
       act: null,
     });
-    // 200 assignments times 10 grants times 1,000 values is over the bound of 1,000,000.
+    // 200 assignments times 10 grants times 1,000 values is over the bound of 500,000.
     expect(scopeFilter(heavy, filterQuery(subject(200)))).toMatchObject({
       kind: "per_row",
       reason: "too_complex",
     });
-    // Control: 20 assignments stay inside it.
-    expect(scopeFilter(heavy, filterQuery(subject(20))).kind).toBe("any");
+    // Control: 10 assignments stay inside it.
+    expect(scopeFilter(heavy, filterQuery(subject(10))).kind).toBe("any");
   });
 });
 
