@@ -554,8 +554,8 @@ describe("scopeFilter() work bound", { timeout: 60_000 }, () => {
       kind: "per_row",
       reason: "too_complex",
     });
-    // Control: 10 assignments stay inside it.
-    expect(scopeFilter(heavy, filterQuery(subject(10))).kind).toBe("any");
+    // Control: 3 assignments stay inside it. The filter turns per_row at 11.
+    expect(scopeFilter(heavy, filterQuery(subject(3))).kind).toBe("any");
   });
 });
 

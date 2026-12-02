@@ -85,9 +85,8 @@ const maxPairs = 65_536;
  * visited and one per permission compared, conjunctionWork per conjunction, one per condition and
  * per value, one more per 64 characters of a property name, a value or an entry key, and
  * (1 + 2 log2(n)) times the units of a scope condition on a list of n values to build and sort it
- * once. The steps that decide() also
- * runs on every call are not charged: the checks before the deny rules, the deny rule pass and the
- * separation of duties check.
+ * once. The steps that decide() also runs on every call are not charged: the checks before the
+ * deny rules, the deny rule pass and the separation of duties check.
  */
 const maxWork = 500_000;
 

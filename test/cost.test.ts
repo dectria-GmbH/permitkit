@@ -638,9 +638,10 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
 
   /**
    * Deny rules that apply to the subject, each with many one-value properties. Their escapes are
-   * built before the grants are read, and a list of one value needs no sort, so each condition
-   * must be charged for its own build. With a grant the filter needs one entry per escape and
-   * is `per_row`; without one it is `none`.
+   * built before the grants are read, and a list of one value needs no sort. The deterministic
+   * test "charges the escapes of deny rules to the work bound" enforces that each condition is
+   * charged for its own build. The two 240-rule cases only guard CPU time. With a grant the
+   * filter needs one entry per escape and is `per_row`; without one it is `none`.
    */
   function denyManyCase(withGrant: boolean): Case {
     const names = Array.from({ length: 990 }, (_, i) => `d${i}`);
@@ -712,9 +713,10 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
         built,
         assigned(Array.from({ length: count }, () => ({ role: "s", scope: { kind: "all" } }))),
       );
-    // 30 assignments visit 180,000 grants worth of units; the escapes add about 300,000.
-    expect(withAssignments(30)).toMatchObject({ kind: "none", reason: null });
-    // 60 assignments visit 360,000 units: with the escapes, over the bound of 500,000.
+    // Each assignment visits 3,000 grants (6,000 units) and the escapes add about 297,000 once.
+    // The filter turns per_row at 34 assignments, so 12 and 60 are 2.8x below and 1.8x above it.
+    expect(withAssignments(12)).toMatchObject({ kind: "none", reason: null });
+    // 60 assignments are over the bound of 500,000 with the escapes.
     expect(withAssignments(60)).toMatchObject({ kind: "per_row", reason: "too_complex" });
   });
 
