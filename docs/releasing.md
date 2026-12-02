@@ -96,4 +96,4 @@ two-factor authentication and disallow tokens". Trusted publishing keeps working
 not use a token.
 
 Trusted publishing needs npm 11.5.1 or newer and Node 22.14.0 or newer on the runner. The workflow
-uses Node 24 and fails if its npm is older. Reference: https://docs.npmjs.com/trusted-publishers
+uses Node 26 and fails if its npm is older. Reference: https://docs.npmjs.com/trusted-publishers

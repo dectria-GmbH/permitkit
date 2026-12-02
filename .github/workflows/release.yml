@@ -45,9 +45,9 @@ jobs:
             exit 1
           fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
       - name: Install (frozen lockfile, no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run every gate
@@ -65,9 +65,9 @@ jobs:
           retention-days: 7
       # The same check as the node-floor job in ci.yml: the build must take the Node path on the
       # engines floor. CI results do not gate a merge, so the release runs it again.
-      # It runs after the pack step, so npm from Node 24 packs the tarball. If it fails, the
+      # It runs after the pack step, so npm from Node 26 packs the tarball. If it fails, the
       # publish job does not start.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.3.0
       - name: Smoke the build on Node 22.3.0
@@ -87,11 +87,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
       # Trusted publishing needs npm CLI 11.5.1 or later and Node 22.14.0 or later (npm docs,
-      # "Trusted publishing"). The npm bundled with Node 24 is newer. Fail if it is not.
+      # "Trusted publishing"). The npm bundled with Node 26 is newer. Fail if it is not.
       - name: Check the npm version
         run: |
           CURRENT="$(npm --version)"

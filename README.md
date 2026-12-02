@@ -39,7 +39,7 @@ Pin the exact version, because the API can change in any 0.x release. On Node, p
 Releases from the release workflow carry npm provenance, so `npm audit signatures` can check where
 a version came from. Version 0.1.0 was published manually, without provenance.
 
-To work on the package itself, build it from source with Node 24 and pnpm:
+To work on the package itself, build it from source with Node 26 and pnpm:
 
 ```sh
 pnpm install
