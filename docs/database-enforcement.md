@@ -79,7 +79,8 @@ against a compromised application either. The cost is much higher than option A.
 A list view cannot call `decide()` for every row that it might show. `scopeFilter()` turns the
 policy, the subject and the context into a filter over resource properties (see "Scope filters"
 in [reference.md](reference.md)). The filter admits exactly the rows for which `decide()` gives
-`allow`, if the database compares values the way permitkit does. This section says how to keep it
+`allow`, if the request of the row is within the request bounds and the database compares values
+the way permitkit does. This section says how to keep it
 that way.
 
 Per result kind:

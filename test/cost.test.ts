@@ -325,6 +325,23 @@ describe("decideActions against one decide() per action", { timeout: 120_000 }, 
   }
 });
 
+/** A catalogue with one scope `p` and one limit `n`. */
+function limitCatalog() {
+  return defineCatalog({ t: { actions: ["read"], scopes: ["p"], limits: ["n"] } });
+}
+
+/** A fixed shuffle, so that every run sorts the same order. */
+function shuffled<T>(list: readonly T[]): T[] {
+  const copy = [...list];
+  let state = 7;
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    const j = Math.floor((state / 4_294_967_296) * (i + 1));
+    [copy[i], copy[j]] = [copy[j] as T, copy[i] as T];
+  }
+  return copy;
+}
+
 /** A query for one subject with the given role assignments and no agent grant. */
 function assigned(assignments: object[]): object {
   return {
@@ -337,27 +354,29 @@ function assigned(assignments: object[]): object {
 
 describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
   /**
-   * The filter must cost about what decide() costs on the same query. Both sides are measured in
-   * the same run, so that load on the machine changes both. On 6f5314b, with 256 role assignments
-   * and one agent grant entry:
-   * - 990 properties: about 250 ms of CPU, about 100 times decide(). The bound on conditions held
-   *   only for the finished filter, so three steps built about 760,000 conditions first.
-   * - 990 properties with one value of 4,096 characters each: about 6.4 s, 210 times decide().
-   * - 5 properties with 1,000 values of 4,096 characters each: about 15 s, 110 times decide().
-   *   The work bound counted values, not characters, and V8 hashes a string of more than 16,383
-   *   characters by its length only, so the entry keys of one length were compared in full.
-   * Measured after the fix on a loaded machine: about 17 ms, 90 ms and 185 ms, at most 5 times
-   * decide(). The limit of 20 times decide() plus 50 ms is at least 7 times each measurement, and
-   * each of these cases on 6f5314b is over it by at least 2.8 times (measured 2.8, 10.8 and 5.6).
-   *
-   * Three more cases cover work that the first three do not reach:
+   * The filter must cost about what decide() costs on the same query: at most 20 times decide()
+   * on one covered resource plus 50 ms of CPU. Both sides are measured in the same run, so that
+   * load on the machine changes both. Each case is an input that is legal for the validators and
+   * makes one step of scopeFilter() as expensive as it can be:
+   * - 256 role assignments and one agent grant entry with 990 properties: every step combines
+   *   entries with many conditions, so the bound on conditions must hold while the filter is
+   *   built, not only for the finished filter.
+   * - The same with one value of 4,096 characters per property, and with 5 properties of 1,000
+   *   such values: the work bound must count characters, not only values. V8 hashes a string of
+   *   more than 16,383 characters by its length only, so entry keys of one length compare in full.
    * - 256 assignments that each scope two short values, under a grant scope of 12 values of 4,096
-   *   characters. All 256 entry keys share about 49,000 characters and have one length, so
-   *   without the key trie V8 hashes them by length only and compares them character by character.
-   *   The result is `any`, which the cases above never reach.
-   * - Roles with thousands of grants that apply but add no condition: on 63a7a85 every grant of
-   *   every assignment was visited without a charge, about 1 s of CPU against 1 ms for decide().
-   * - Grants that list only other permissions: the same, in the permission scan.
+   *   characters. All 256 entry keys share about 49,000 characters and have one length; the key
+   *   trie keeps the lookups short. The result is `any`, which the cases above never reach.
+   * - Roles with thousands of grants that apply but add no condition, and grants that list only
+   *   other permissions: every grant visit and every permission compared is charged.
+   * - 256 assignments of a role with 5,000 grants that each have a limit. A resource without
+   *   properties meets no limit, so a check of the whole query against such a resource would
+   *   visit every grant of every assignment; only checks that read no grant may run uncharged.
+   * - One assignment that scopes 1,000 values of 4,096 two-byte characters with a common prefix
+   *   of 4,086 characters, in random order, under 40 grants with limits. Each comparison reads
+   *   about 8 KB, so each list must be sorted once and charged per comparison, not once per entry.
+   *   With 300 such values, the sort fits in the work bound and the entries use the rest of it:
+   *   the most expensive list length that we found.
    */
   const ratio = 20;
   const slackMs = 50;
@@ -452,7 +471,7 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     query: object;
     kind: string;
     /** The properties of the resource that decide() is timed on. */
-    resource: Record<string, string>;
+    resource: Record<string, string | number>;
   }
 
   const wideCases: Case[] = (
@@ -565,11 +584,66 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     };
   }
 
+  /** A role whose grants each give one entry with a limit on `n` from its own minimum. */
+  function limitedGrants(count: number, minimumOf: (index: number) => number): object {
+    return {
+      grants: Array.from({ length: count }, (_, i) => ({
+        ...everywhereGrant,
+        id: `g${i}`,
+        limits: { kind: "range", properties: { n: { min: minimumOf(i), max: null } } },
+      })),
+    };
+  }
+
+  function limitFirstCase(): Case {
+    const built = compilePolicy(limitCatalog(), {
+      schema: 2,
+      version: "limits",
+      roles: { r: limitedGrants(5000, () => 0) },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const assignments = Array.from({ length: 256 }, () => ({ role: "r", scope: { kind: "all" } }));
+    return {
+      label: "256 assignments of 5,000 grants with a limit",
+      policy: built,
+      query: assigned(assignments),
+      kind: "per_row",
+      resource: { n: 5 },
+    };
+  }
+
+  function sharedPrefixCase(count: number, kind: string): Case {
+    const prefix = "\u4e00".repeat(4086);
+    const values = shuffled(
+      Array.from({ length: count }, (_, i) => `${prefix}${String(i).padStart(10, "0")}`),
+    );
+    const built = compilePolicy(limitCatalog(), {
+      schema: 2,
+      version: "sort",
+      roles: { r: limitedGrants(40, (i) => i) },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    return {
+      label: `${count.toLocaleString("en")} two-byte values of 4,096 characters with a common prefix`,
+      policy: built,
+      query: assigned([{ role: "r", scope: { kind: "match", properties: { p: values } } }]),
+      kind,
+      resource: { p: values[0] ?? "", n: 1000 },
+    };
+  }
+
   const cases: Case[] = [
     ...wideCases,
     trieCase(),
     grantScanCase("4 roles of 5,000 grants without conditions", 4, 5000, 0),
     grantScanCase("1,700 grants that list 135 other permissions", 1, 1700, 135),
+    limitFirstCase(),
+    sharedPrefixCase(1000, "per_row"),
+    sharedPrefixCase(300, "per_row"),
   ];
 
   it.each(cases)("costs about what decide() costs: $label", (item) => {

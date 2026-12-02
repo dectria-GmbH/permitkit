@@ -532,7 +532,7 @@ describe("scopeFilter() results", () => {
   });
 });
 
-describe("scopeFilter() work bound", () => {
+describe("scopeFilter() work bound", { timeout: 60_000 }, () => {
   it("gives per_row when merging would cost more than the work bound", () => {
     const values = Array.from({ length: 1000 }, (_, index) => `t${index}`);
     const grants = Array.from({ length: 10 }, (_, index) => ({

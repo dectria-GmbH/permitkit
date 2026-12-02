@@ -528,13 +528,14 @@ filter.kind; // "all" | "any" | "none" | "per_row"
 // [[{ property: "queue", kind: "in", values: ["billing"] }]]
 ```
 
-The filter admits exactly the resources for which `decide()` gives `allow`; rows that would need
-approval are left out. Grant, assignment and agent grant scopes, limits, the deny rules that
-apply to the subject, and approval thresholds all become conditions (`in`, `not_in`, `range`,
-`below`). Checks that do not depend on the resource, such as a pinned policy version or an
-expired agent grant, give `none` with the reason. If the filter would get too large,
-`scopeFilter()` returns `per_row`: call `decide()` for each row instead. Treat any kind you do not
-know as `per_row`.
+For every resource whose request is valid (within the request bounds, see
+[docs/reference.md](docs/reference.md#scope-filters-scopefilter)), the filter admits exactly the
+resources for which `decide()` gives `allow`; rows that would need approval are left out. Grant,
+assignment and agent grant scopes, limits, the deny rules that apply to the subject, and approval
+thresholds all become conditions (`in`, `not_in`, `range`, `below`). Checks that do not depend on
+the resource, such as a pinned policy version or an expired agent grant, give `none` with the
+reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call `decide()` for
+each row instead. Treat any kind you do not know as `per_row`.
 
 If you add your own conditions, wrap the OR of the entries in parentheses, for example
 `WHERE tenant_id = $1 AND (e1 OR e2)`. Without them `AND` binds tighter than `OR`, and the rows of
