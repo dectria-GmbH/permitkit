@@ -72,7 +72,8 @@ subject, for example to list the tools or buttons that a user may use. `request`
 request without `action`. Entry `i` of the result has the `outcome`, `allowed`, `reason`, `rule`
 and `approval` that `decide(policy, { ...request, action: { name: actions[i] } })` gives. Without
 `actions`, it decides every action that the catalogue lists for `resource.type`, in catalogue
-order, and none for a type that the catalogue does not list.
+order, and none for a type that the catalogue does not list. Without a list, every catalogue action
+of the resource type is decided, with no cap: the catalogue is operator data.
 
 The request is copied and validated once per call, with the size bounds of a request minus the two
 values of an action, so a plain-data request passes here exactly if it passes `decide()` with a
@@ -81,6 +82,11 @@ here, also where `{ ...request, action }` would copy it into a plain object that
 No request digest is computed. On a test machine (Node 24, arm64), 30 actions took about
 0.07 ms of CPU time against about 1.8 ms for 30 `decide()` calls, about as much as 1.3
 `decide()` calls. `test/cost.test.ts` checks that the call costs at most a quarter of the loop.
+
+Each distinct action name is decided once per call, and an equal name gets an equal entry (a
+separate object) at its position. So the cost grows with the number of distinct actions, not with
+the length of the list. The worst case is a list of 1,000 distinct names, which is up to 1,000
+evaluations of the permission checks in one call.
 
 | Input or result | Rule                                                                                                                                                                                 |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -276,7 +282,9 @@ requests, including throwing getters and revoked proxies; they deny. `decide`, `
 `evaluate` and `decideActions` throw only `policy_unknown`. Any other failure inside them, for example from a
 built-in that was changed before permitkit loaded, gives a deny with reason `invalid_request`,
 `rule: null` and `requestDigest: null`. In `decideActions`, such a failure gives that deny for
-the action it hit, or `valid: false` and no entries if it hits the shared part. `catalog_invalid` is also
+the action it hit. A failure in the shared part gives `valid: false` with one `invalid_request`
+deny per listed item, and no entries without a list. Only a failure in the outer call, or in
+reading the list, gives `valid: false` and no entries. `catalog_invalid` is also
 thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not create.
 `canonicalJson` and `digest` throw `not_canonical`, never a raw error: for objects whose prototype
 is not `Object.prototype`, `null` or `Array.prototype`, built-ins that the runtime's checks identify

@@ -17,7 +17,7 @@ import {
   type Verdict,
 } from "./decide.js";
 import { PermitkitError } from "./errors.js";
-import { append, bareObject, defineData, freeze } from "./intrinsics.js";
+import { append, bareObject, defineData, freeze, mapGet, mapSet, newMap } from "./intrinsics.js";
 import { internalsOf, type CompiledPolicy, type PolicyInternals } from "./policy.js";
 import type { ReasonCode } from "./reasons.js";
 import { action, requestWithoutAction, type RequestWithoutAction } from "./request.js";
@@ -127,8 +127,21 @@ function run(
     return { valid: false, policy: policyRef, actions: results };
   }
   const names: readonly unknown[] = items ?? catalogActions(policy, evaluation.request);
+  // The evaluation is pure, so each distinct name is decided once per call. A Map keyed by the
+  // string itself: the names are untrusted. Each position gets its own copy of the entry.
+  const decided = newMap<string, ActionDecision>();
   for (let index = 0; index < names.length; index += 1) {
-    append(results, decideOne(evaluation, names[index]));
+    const name = nameOf(names[index]);
+    if (name === null) {
+      append(results, decideOne(evaluation, names[index]));
+      continue;
+    }
+    let first = mapGet(decided, name);
+    if (first === undefined) {
+      first = decideOne(evaluation, name);
+      mapSet(decided, name, first);
+    }
+    append(results, copyOf(first));
   }
   return { valid: true, policy: policyRef, actions: results };
 }
@@ -183,6 +196,46 @@ function decideOne(evaluation: Evaluation, item: unknown): ActionDecision {
 }
 
 function ignoreStep(): void {}
+
+/** A copy that shares no object with the entry, so that changing one entry changes no other. */
+function copyOf(source: ActionDecision): ActionDecision {
+  const rule = source.rule;
+  const approval = source.approval;
+  let ruleCopy: MatchedRule | null = null;
+  if (rule !== null) {
+    ruleCopy =
+      rule.kind === "deny"
+        ? { kind: "deny", id: rule.id }
+        : { kind: "grant", role: rule.role, id: rule.id };
+  }
+  let approvalCopy: ApprovalRequirement | null = null;
+  if (approval !== null) {
+    let roles: string[] | null = null;
+    if (approval.approverRoles !== null) {
+      roles = [];
+      for (let index = 0; index < approval.approverRoles.length; index += 1) {
+        const role = approval.approverRoles[index];
+        if (role !== undefined) append(roles, role);
+      }
+    }
+    approvalCopy = {
+      ruleId: approval.ruleId,
+      approvers: approval.approvers,
+      approverRoles: roles,
+      requireProof: approval.requireProof,
+      expiresAt: approval.expiresAt,
+    };
+  }
+  return {
+    action: source.action,
+    permission: source.permission,
+    outcome: source.outcome,
+    allowed: source.allowed,
+    reason: source.reason,
+    rule: ruleCopy,
+    approval: approvalCopy,
+  };
+}
 
 function refused(name: string | null, permission: string | null): ActionDecision {
   return entry(name, permission, "deny", "invalid_request");
