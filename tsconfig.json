@@ -4,6 +4,8 @@
     "lib": ["es2024"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    // The package.json `imports` targets point at dist; typecheck and build read the source.
+    "paths": { "#async-generator-shape": ["./src/async-generator-shape.ts"] },
     "types": ["node"],
     "strict": true,
     "exactOptionalPropertyTypes": true,

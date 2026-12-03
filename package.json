@@ -29,6 +29,12 @@
     },
     "./package.json": "./package.json"
   },
+  "imports": {
+    "#async-generator-shape": {
+      "react-native": "./dist/async-generator-shape-absent.js",
+      "default": "./dist/async-generator-shape.js"
+    }
+  },
   "files": [
     "dist",
     "src",

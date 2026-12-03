@@ -17,7 +17,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 
 const value = { b: [1, "x", { d: null, c: true }], a: "é" };
 const valueJson = '{"a":"é","b":[1,"x",{"c":true,"d":null}]}';
-// Reproduced in review: a patched toSorted that drops keys gave these two the same digest.
+// Reproduced in review: a patched sort that drops keys gave these two the same digest.
 const first = { id: "r1", amount: 10 };
 const second = { id: "r2", amount: 999_999 };
 const firstJson = '{"amount":10,"id":"r1"}';
@@ -122,7 +122,7 @@ function observeWith(target: object, key: PropertyKey, replacement: PropertyDesc
 }
 
 // oxlint-disable-next-line typescript/unbound-method
-const realToSorted = Array.prototype.toSorted;
+const realSort = Array.prototype.sort;
 const replacements: [string, object, PropertyKey, PropertyDescriptor][] = [
   ["JSON.stringify", JSON, "stringify", { value: () => '"x"' }],
   ["Object.keys", Object, "keys", { value: () => [] }],
@@ -139,12 +139,12 @@ const replacements: [string, object, PropertyKey, PropertyDescriptor][] = [
   ["Array.isArray", Array, "isArray", { value: () => false }],
   ["Number.isFinite", Number, "isFinite", { value: () => true }],
   [
-    "Array.prototype.toSorted (drops keys)",
+    "Array.prototype.sort (drops keys)",
     Array.prototype,
-    "toSorted",
+    "sort",
     {
       value(this: string[], compare: (left: string, right: string) => number) {
-        const sorted: string[] = Reflect.apply(realToSorted, this, [compare]);
+        const sorted: string[] = Reflect.apply(realSort, this, [compare]);
         return sorted.filter((key) => key !== "id" && key !== "amount");
       },
     },

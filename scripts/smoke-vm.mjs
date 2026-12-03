@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
+import { expectedBuiltinPrototypes } from "./expected-prototypes.mjs";
 import { allowlist, compareWithAllowlist, filesUnder } from "./portable-scan.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -77,9 +78,22 @@ for (const text of ["", "abc", "Grüße", "😀 𝔘", "a\ud800b", "\udc00", "x\
     `encoding of ${JSON.stringify(text)}`,
   );
 }
+// 2b. Remove what Hermes lacks, so a use of it in dist fails at load or at the first call. Measured
+// on a React Native app: Array.prototype.toSorted and structuredClone are undefined there.
+for (const [name, source] of [
+  ["Array.prototype.toSorted", "delete Array.prototype.toSorted"],
+  ["structuredClone", "delete globalThis.structuredClone"],
+]) {
+  vm.runInContext(source, context);
+  assert.equal(vm.runInContext(`typeof ${name}`, context), "undefined", `${name} in the context`);
+}
 const modules = new Map();
+// A `#` import takes its "default" target in package.json: workerd sets no react-native condition.
+const packageImports = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).imports;
 function resolve(specifier, parent) {
   if (specifier.startsWith(".")) return new URL(specifier, parent).href;
+  const target = specifier.startsWith("#") ? packageImports?.[specifier]?.default : undefined;
+  if (typeof target === "string") return new URL(target, root).href;
   throw new Error(`cannot resolve ${specifier} from ${parent}`);
 }
 function load(url) {
@@ -106,12 +120,31 @@ const plain = await namespaceOf("plain.js");
 assert.equal(plain.plainDataRuntime, "portable");
 assert.equal(core.plainDataRuntime, "portable", "the package root reports the portable path");
 
-// 3. Decisions and digests in the context match the same calls in Node.
+// 3. The built-in prototypes captured in the context are the 0.1.0 list, item by item.
+const intrinsics = await namespaceOf("intrinsics.js");
+const expected = vm.runInContext(`(${expectedBuiltinPrototypes.toString()})()`, context);
+const captured = intrinsics.capturedBuiltinPrototypes();
+const differing = expected
+  .filter(([, prototype], index) => captured[index] !== prototype)
+  .map(([name]) => name);
+// The arrays come from the context, so compare the length, not with deepEqual across realms.
+assert.equal(differing.length, 0, `captured prototypes differ: ${differing.join(", ")}`);
+assert.equal(captured.length, expected.length, "captured prototypes differ in number");
+assert.ok(
+  expected.some(([name]) => name === "%AsyncGeneratorPrototype%"),
+  "the context has no async generators",
+);
+
+// 4. Decisions and digests in the context match the same calls in Node.
 const host = await import(new URL("index.js", dist).href);
 const hostTesting = await import(new URL("testing/index.js", dist).href);
 // Inputs built inside the context, so they are its plain objects, not Node's.
 const inContext = (value) => vm.runInContext("JSON.parse", context)(JSON.stringify(value));
-const catalogDefinition = { ticket: { actions: ["read"], scopes: ["queue"] } };
+// Two or more items in every list, in an order that is not sorted, so each sort of 2+ items runs.
+const catalogDefinition = {
+  ticket: { actions: ["write", "read"], scopes: ["queue", "project"], limits: ["count", "amount"] },
+  note: { actions: ["read", "edit"] },
+};
 const policyInput = {
   schema: 2,
   version: "vm",
@@ -122,6 +155,16 @@ const policyInput = {
           id: "g",
           permissions: ["ticket:read"],
           scope: { kind: "match", properties: { queue: ["a"] } },
+          limits: { kind: "unlimited" },
+        },
+      ],
+    },
+    admin: {
+      grants: [
+        {
+          id: "h",
+          permissions: ["ticket:write", "note:read"],
+          scope: { kind: "all" },
           limits: { kind: "unlimited" },
         },
       ],
@@ -140,6 +183,15 @@ function run(api, apiTesting, wrap) {
   const subject = apiTesting.human("u", apiTesting.role("reader", apiTesting.everywhere));
   const request = (queue) =>
     apiTesting.accessRequest(subject, "ticket:read", wrap({ properties: { queue } }));
+  const subjects = {
+    zed: apiTesting.human("z", apiTesting.role("admin", apiTesting.everywhere)),
+    amy: subject,
+  };
+  const cases = wrap([
+    { permission: "ticket:read", properties: { queue: "a" } },
+    { permission: "ticket:write" },
+  ]);
+  const matrix = JSON.stringify(apiTesting.permissionMatrix(policy, subjects, cases));
   const value = wrap({ text: "Grüße 😀 \ud800", list: [1, 2.5, null] });
   return {
     allowed: api.decide(policy, request("a")).outcome,
@@ -147,6 +199,7 @@ function run(api, apiTesting, wrap) {
     catalogDigest: catalog.digest,
     policyDigest: policy.digest,
     requestDigest: api.requestDigest(policy, request("a")),
+    matrix,
     digest: api.digest(value),
     sha256OfCanonical: createHash("sha256").update(api.canonicalJson(value)).digest("hex"),
   };
@@ -155,6 +208,10 @@ const inVm = run(core, testing, inContext);
 const inNode = run(host, hostTesting, (value) => structuredClone(value));
 assert.equal(inVm.allowed, "allow");
 assert.equal(inVm.denied, "scope_mismatch");
+assert.ok(
+  inVm.matrix.indexOf('"subject":"amy"') < inVm.matrix.indexOf('"subject":"zed"'),
+  "matrix order",
+);
 assert.equal(inVm.digest, inVm.sha256OfCanonical, "digest differs from node:crypto");
 assert.deepEqual(inVm, inNode, "results in the context differ from Node");
 console.log("smoke ok: dist loads and decides without process, Buffer or require");

@@ -1,6 +1,7 @@
 // An accessor or a read-only value on Array.prototype at index 0, 1 or 2, installed after
-// permitkit loads, changes no result. V8's toSorted writes the item of a one-item array with an
-// ordinary assignment, which such a property catches: the sorted copy came back empty, so
+// permitkit loads, changes no result. permitkit sorts a fresh copy in place, so the sort writes
+// only to own properties; an inherited property must not reach the copy, the keys or the roles.
+// Before, the copying sort wrote a one-item list by assignment and returned it empty, so
 // canonicalJson({ a: 1 }) failed and every decision was invalid_request. Each case records while
 // the property is in place and asserts after it is removed.
 import { describe, expect, it } from "vitest";
@@ -40,6 +41,16 @@ const singleRole = {
   },
 } as const;
 const policy = compilePolicy(catalog, singleRole);
+// Three roles, listed out of order, each with its own grant id, so the sort of three items runs
+// under the property and touches indexes 0, 1 and 2.
+function roleWith(id: string) {
+  const [grant] = singleRole.roles.reader.grants;
+  return { grants: [{ ...grant, id }] };
+}
+const manyRoles = {
+  ...singleRole,
+  roles: { reader: roleWith("g"), owner: roleWith("h"), admin: roleWith("i") },
+};
 const request = {
   subject: { type: "human", id: "u", roles: [{ role: "reader", scope: all }], act: null },
   action: { name: "read" },
@@ -68,6 +79,8 @@ function results(): string[] {
   for (let index = 0; index < values.length; index += 1) add(() => canonicalJson(values[index]));
   add(() => decide(policy, request));
   add(() => compilePolicy(catalog, singleRole).digest);
+  add(() => compilePolicy(catalog, manyRoles).digest);
+  add(() => canonicalJson({ b: 1, a: 2, c: 3 }));
   return found;
 }
 
@@ -82,6 +95,7 @@ describe("a property on Array.prototype at a low index", () => {
   it("the clean run grants and serializes", () => {
     expect(clean[0]).toBe(stringify('{"a":1}'));
     expect(clean[values.length]).toContain('"outcome":"allow"');
+    expect(clean.filter((text) => text.includes("threw"))).toEqual([]);
   });
 
   for (const index of ["0", "1", "2"]) {

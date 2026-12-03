@@ -9,6 +9,8 @@
  * loads is not covered.
  */
 
+import { asyncGeneratorShape } from "#async-generator-shape";
+
 export const apply = Reflect.apply;
 export const hasOwn = Object.hasOwn;
 export const objectKeys = Object.keys;
@@ -46,7 +48,7 @@ const setHasMethod = Set.prototype.has;
 const setAddMethod = Set.prototype.add;
 const mapGetMethod = Map.prototype.get;
 const mapSetMethod = Map.prototype.set;
-const toSortedMethod = Array.prototype.toSorted;
+const sortMethod = Array.prototype.sort;
 const regExpExecMethod = RegExp.prototype.exec;
 const sliceMethod = String.prototype.slice;
 const indexOfMethod = String.prototype.indexOf;
@@ -146,29 +148,29 @@ export function contains<T>(list: readonly T[], item: T): boolean {
 }
 
 /**
- * A copy of the list sorted with the comparison, through the captured toSorted. V8 writes the
- * item of a one-item list with an ordinary assignment, which an accessor or a read-only value
- * on Array.prototype[0] catches, so a list of fewer than two items is copied with append. Every
- * item of the result must be an own property: a hole would read through Array.prototype.
+ * A copy of the list sorted with the comparison, through the captured sort. Hermes has no
+ * copying sort method, so the copy is sorted in place. The copy is a new array whose items are
+ * own data, so the sort writes only to existing own properties, which no inherited setter or
+ * read-only value can catch. The copy grows with append for the same reason. A list of fewer
+ * than two items needs no sort. Every item of the result must be an own property: a hole would
+ * read through Array.prototype.
  */
 export function sorted<T>(list: readonly T[], compare: (left: T, right: T) => number): T[] {
-  if (list.length < 2) {
-    const copy: T[] = [];
-    for (let index = 0; index < list.length; index += 1) {
-      // The index is below the length, so the item is an item of the list.
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      append(copy, list[index] as T);
-    }
-    return copy;
+  const copy: T[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    // The index is below the length, so the item is an item of the list.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    append(copy, list[index] as T);
   }
-  const result: unknown = apply(toSortedMethod, list, [compare]);
+  if (copy.length < 2) return copy;
+  const result: unknown = apply(sortMethod, copy, [compare]);
   if (!isArray(result) || result.length !== list.length) {
     throw new TypeError("The list could not be sorted.");
   }
   for (let index = 0; index < result.length; index += 1) {
     if (!hasOwn(result, index)) throw new TypeError("The list could not be sorted.");
   }
-  // toSorted returns the same items in a new array.
+  // sort returns the same array, with the same items in a new order.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return result as T[];
 }
@@ -374,9 +376,6 @@ function wrapForValidIteratorPrototype(): unknown {
 function* generatorShape(): Generator<number> {
   yield 0;
 }
-async function* asyncGeneratorShape(): AsyncGenerator<number> {
-  yield 0;
-}
 
 /**
  * The ECMAScript built-in prototypes other than Object.prototype, Array.prototype,
@@ -386,15 +385,21 @@ async function* asyncGeneratorShape(): AsyncGenerator<number> {
  * on its own. Prototypes that a runtime may lack are read from globalThis, Intl or Temporal and
  * left out if missing. %SegmentsPrototype% and %SegmentIteratorPrototype% are left out: reaching
  * them builds an Intl.Segmenter, which loads locale data. Host objects are not ECMAScript
- * built-ins.
+ * built-ins. Under the `react-native` condition the three async generator prototypes are left
+ * out: that build has no async generator syntax, which Hermes cannot compile, and Hermes has no
+ * async generators.
  */
 function capturedPrototypes(): readonly object[] {
   const arrayIterator: unknown = getPrototypeOf([].values());
   const iteratorPrototype: unknown = getPrototypeOf(arrayIterator);
   const generatorFunction: unknown = getPrototypeOf(generatorShape);
-  const asyncGeneratorFunction: unknown = getPrototypeOf(asyncGeneratorShape);
+  // Undefined under the `react-native` condition (src/async-generator-shape-absent.ts).
+  const asyncShape = asyncGeneratorShape;
+  const asyncGeneratorFunction: unknown =
+    asyncShape === undefined ? undefined : getPrototypeOf(asyncShape);
   const generatorPrototype: unknown = getPrototypeOf(getPrototypeOf(generatorShape()));
-  const asyncGeneratorPrototype: unknown = getPrototypeOf(getPrototypeOf(asyncGeneratorShape()));
+  const asyncGeneratorPrototype: unknown =
+    asyncShape === undefined ? undefined : getPrototypeOf(getPrototypeOf(asyncShape()));
   const helperMap: unknown =
     typeof iteratorPrototype === "object" && iteratorPrototype !== null
       ? ownDataValue(iteratorPrototype, "map")
@@ -457,7 +462,7 @@ function capturedPrototypes(): readonly object[] {
     getPrototypeOf(async () => {}),
     generatorPrototype,
     asyncGeneratorPrototype,
-    getPrototypeOf(asyncGeneratorPrototype),
+    asyncGeneratorPrototype === undefined ? undefined : getPrototypeOf(asyncGeneratorPrototype),
     optionalPrototype("Collator", intl),
     optionalPrototype("DateTimeFormat", intl),
     optionalPrototype("DisplayNames", intl),
@@ -494,6 +499,11 @@ function capturedPrototypes(): readonly object[] {
   return freeze(found);
 }
 const builtinPrototypes = capturedPrototypes();
+
+/** The frozen list of builtinPrototypes, in capture order. Not public; for tests. */
+export function capturedBuiltinPrototypes(): readonly object[] {
+  return builtinPrototypes;
+}
 
 /**
  * Object.prototype, Array.prototype, Function.prototype, Promise.prototype and every one in

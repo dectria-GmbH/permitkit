@@ -43,4 +43,23 @@ assert.equal(denied.reason, "no_grant");
 // process.getBuiltinModule needs Node 22.3 or newer, which engines.node promises.
 assert.equal(typeof process.getBuiltinModule, "function", "engines.node promises 22.3 or newer");
 assert.equal(core.plainDataRuntime, "node", "the package fell back to the portable path");
+// The captured prototypes, read through real Node package resolution: dist/intrinsics.js imports
+// `#async-generator-shape`, which Node resolves with the "imports" map of package.json. The list
+// must be the 0.1.0 list. A map entry that Node picks by another condition, and that drops the
+// async generator module, fails here.
+const { expectedBuiltinPrototypes } = await import("./expected-prototypes.mjs");
+const { capturedBuiltinPrototypes } = await import(
+  new URL("../dist/intrinsics.js", import.meta.url).href
+);
+const expectedPrototypes = expectedBuiltinPrototypes();
+const capturedPrototypes = capturedBuiltinPrototypes();
+const differing = expectedPrototypes
+  .filter(([, prototype], index) => capturedPrototypes[index] !== prototype)
+  .map(([name]) => name);
+assert.deepEqual(differing, [], "captured prototypes differ from the expected list");
+assert.equal(
+  capturedPrototypes.length,
+  expectedPrototypes.length,
+  "captured prototypes differ in number",
+);
 console.log("smoke ok: permitkit and permitkit/testing load from dist");

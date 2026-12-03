@@ -112,7 +112,7 @@ export function compilePolicy(catalog: Catalog, input: unknown): CompiledPolicy 
   } catch (error) {
     if (isPermitkitError(error) && isCompileCode(ownDataValue(error, "code"))) throw error;
     // Data-valued pollution of built-in prototypes can make internals throw, for example a
-    // replaced Array.prototype.toSorted. The caller still gets a PermitkitError, never the raw
+    // replaced Array.prototype.sort. The caller still gets a PermitkitError, never the raw
     // error, whose text could come from the polluted value.
     throw new PermitkitError("policy_invalid", "The policy document could not be compiled.", [
       {

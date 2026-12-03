@@ -146,7 +146,7 @@ const invalidRequests: unknown[] = [
 
 /**
  * A valid policy with exactly one role. sorted() in intrinsics.ts copies a list of fewer than two
- * items without toSorted; the role names are its only caller, so this reaches that branch.
+ * items without sorting; the role names are its only caller, so this reaches that branch.
  */
 const singleRole = {
   schema: 2,

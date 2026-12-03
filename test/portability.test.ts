@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -75,5 +77,31 @@ describe("portability tripwire (a text scan, not a proof)", () => {
     expect(compareWithAllowlist(root, files, longer)).toEqual([
       "missing src/decide.ts: process | nothing",
     ]);
+  });
+});
+
+describe("methods that Hermes lacks", () => {
+  // Measured in React Native on Hermes (bytecode 99): both are undefined. The vm smoke step also
+  // removes them from its context and runs dist there; this scan names the line.
+  const missing = ["toSorted", "structuredClone"];
+
+  function usesOf(source: string): string[] {
+    return source
+      .split("\n")
+      .filter((line) => !/^\s*(\/\/|\/?\*)/.test(line))
+      .flatMap((line) => missing.filter((name) => new RegExp(`\\b${name}\\b`).test(line)));
+  }
+
+  it("finds a use in code and ignores a comment (control)", () => {
+    expect(usesOf("const a = list.toSorted(compare);")).toEqual(["toSorted"]);
+    expect(usesOf("const b = structuredClone(value);")).toEqual(["structuredClone"]);
+    expect(usesOf("// toSorted is missing\n * structuredClone is missing")).toEqual([]);
+  });
+
+  it("src uses none of them", () => {
+    const uses = filesUnder(root, "src/", ".ts").flatMap((file) =>
+      usesOf(readFileSync(new URL(file, root), "utf8")).map((name) => `${file}: ${name}`),
+    );
+    expect(uses).toEqual([]);
   });
 });
