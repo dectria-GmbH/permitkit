@@ -49,6 +49,12 @@ jobs:
         run: pnpm pack-check
       - name: Dependency audit
         run: pnpm audit --audit-level=moderate
+      # Warns only. The result changes with registry time, not with the PR, so `pnpm check` skips it.
+      # A registry outage must not fail the PR either, so an exit 2 shows as an error annotation only.
+      - name: Warn about dependencies with a newer major
+        continue-on-error: true
+        timeout-minutes: 2
+        run: pnpm outdated-majors
 
   # engines.node is 22.3.0 because process.getBuiltinModule arrived there. Build on Node 26, then
   # load the build on the floor version. The full test suite needs Error.isError (Node 24 or newer), so

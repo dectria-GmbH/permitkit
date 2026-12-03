@@ -60,6 +60,7 @@
     "bundle-check": "node scripts/bundle-check.mjs",
     "consumer-types": "tsc -p test/consumer/tsconfig.json",
     "pack-check": "node scripts/pack-check.mjs",
+    "outdated-majors": "node scripts/outdated-majors.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build && pnpm smoke && pnpm bundle-check && pnpm consumer-types && pnpm pack-check"
   },
   "devDependencies": {
