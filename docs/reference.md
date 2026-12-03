@@ -2,7 +2,8 @@
 
 A code never changes its meaning once released. New codes can appear in a minor release. Treat
 an unknown decision reason as a deny. The exported objects `reasonCodes`, `reasonHints`,
-`approvalRejectionCodes` and `approvalReasonCodes` hold a short text for each of these codes at run time.
+`approvalRejectionCodes` and `approvalReasonCodes` hold a short text for each of these codes at run
+time.
 
 ## Decision reasons (`decide`, `explain`, `evaluate`, `decideActions`)
 
@@ -163,10 +164,10 @@ Both lists are also required when the rule
 waives Rule B, because the result reports each waived check.
 
 Where `requesterMayApprove` is `true`, simple Rule B does not apply: a contributor and an
-approver listed in `priorRequests` may approve. `"strict"` with `requesterMayApprove: true` refuses with
-`separation_conflict`. A request that an agent makes for a principal counts as the principal's own
-request: the principal approves it only where self-approval is allowed, and an agent in the chain
-never approves. An agent approver is refused under every rule (`approver_not_human`,
+approver listed in `priorRequests` may approve. `"strict"` with `requesterMayApprove: true` refuses
+with `separation_conflict`. A request that an agent makes for a principal counts as the principal's
+own request: the principal approves it only where self-approval is allowed, and an agent in the
+chain never approves. An agent approver is refused under every rule (`approver_not_human`,
 `approver_is_delegated`).
 
 `decide()` does not see the per-request rule. Under a strict rule, a requester with an approver
@@ -178,10 +179,10 @@ requires refuses with `separation_policy_conflict`: `requesterNeverApprovesSameT
 self-approval or `roleSeparation: "off"`, and `exclusiveRequestAndApproveRoles` with
 self-approval. A consumer that passes the rule per request sets both flags to `false` and sets
 `perRequestRule: "required"`, so that an input for a request that needs approval and has no rule
-refuses (`separation_rule_missing`, checked in the order above). Without `perRequestRule`, an input without a rule is evaluated as
-before: the requester never approves, and only the flags apply. Such an input skips the
-contributor check silently, because only a rule carries `contributors`. A deployment that uses
-contributors should set `perRequestRule: "required"`.
+refuses (`separation_rule_missing`, checked in the order above). Without `perRequestRule`, an input
+without a rule is evaluated as before: the requester never approves, and only the flags apply. Such
+an input skips the contributor check silently, because only a rule carries `contributors`. A
+deployment that uses contributors should set `perRequestRule: "required"`.
 
 All id comparisons in these checks are exact string comparisons: the requester, the approvers,
 `contributors` and `priorRequests[].principalId`. Case and whitespace matter, and permitkit does
@@ -229,11 +230,11 @@ ECMAScript built-in prototypes that permitkit captured at load, for example Obje
 Error.prototype, Map.prototype and the typed array, iterator and Intl prototypes, so a lasting
 `then` there is caught. It also compares the prototype of each of them with the one at load, so
 an object with a `then` put into their prototype chain is caught. The list is not complete.
-Under the `react-native` bundler condition, permitkit does not capture %AsyncGeneratorFunction.prototype%,
-%AsyncGeneratorPrototype% and %AsyncIteratorPrototype%, on any engine: also on JavaScriptCore or in a
-web build that sets the condition. A verifier result that inherits from them is not checked there.
-The condition is meant for Hermes, which has no async generators. If a future Hermes supports them,
-the check stays off under the condition.
+Under the `react-native` bundler condition, permitkit does not capture
+%AsyncGeneratorFunction.prototype%, %AsyncGeneratorPrototype% and %AsyncIteratorPrototype%, on any
+engine: also on JavaScriptCore or in a web build that sets the condition. A verifier result that
+inherits from them is not checked there. The condition is meant for Hermes, which has no async
+generators. If a future Hermes supports them, the check stays off under the condition.
 %SegmentsPrototype% and %SegmentIteratorPrototype%, the prototypes of the results of
 `Intl.Segmenter`, are not checked: reaching them needs a `new Intl.Segmenter` at load, which
 costs about 10 to 20 ms. Built-in constructors, for
@@ -291,25 +292,26 @@ in the call, or in reading the list, gives `valid: false` and no entries. An ite
 valid action name is a deny for that item and keeps `valid: true`. Entries of `decideActions`
 have no `requestDigest` field, not even `null`. A failure inside `scopeFilter` gives kind `none`
 with reason `invalid_request`. Only its own work bound gives `per_row` with `too_complex`.
-`catalog_invalid` is also thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not create.
-`canonicalJson` and `digest` throw `not_canonical`, never a raw error: for objects whose prototype
-is not `Object.prototype`, `null` or `Array.prototype`, built-ins that the runtime's checks identify
-by their internal slots (on Node a `Map` or `Date`, also with a swapped prototype; fewer kinds in
-other runtimes, see below), symbol or non-enumerable keys, getters and setters (which are not run),
-array holes and named array properties, revoked proxies, and input too deep to walk. On Node, every
-proxy is refused too. In a runtime without `process` (for example Cloudflare Workers without
-`nodejs_compat` and with a compatibility date before 2026-08-04), a proxy cannot be detected: it serializes as the data it reports, and its traps
-run. There, a built-in whose kind only a check that throws could identify serializes as its own keys
-when its prototype is set to `Object.prototype` or `null`, and as `{}` if it has none: a `Map`,
-`Set`, `WeakMap`, `WeakSet`, `Date`, `Promise`, `ArrayBuffer`, `SharedArrayBuffer`, boxed number,
-boolean, symbol or bigint, generator, and `Map` or `Set` iterator. Node refuses all of them. JSON
-input cannot produce such an object (decided 2026-11-24, see the README threat model). Typed arrays,
-`DataView`s and errors (where `Error.isError` exists) are still refused there, also with own keys. A
-boxed string, an `arguments` object and any other object with a non-enumerable own `length` are
-refused too. An object that keeps its data in `#private` fields or in slots that permitkit cannot
-identify (a `URL`, a `WeakRef`, an `Intl` object, an array or string iterator), with its prototype
-set to `Object.prototype`, serializes as `{}` in every runtime. The threat model in the README lists
-the checks per runtime. Pass plain JSON data.
+`catalog_invalid` is also thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not
+create. `canonicalJson` and `digest` throw `not_canonical`, never a raw error: for objects whose
+prototype is not `Object.prototype`, `null` or `Array.prototype`, built-ins that the runtime's
+checks identify by their internal slots (on Node a `Map` or `Date`, also with a swapped prototype;
+fewer kinds in other runtimes, see below), symbol or non-enumerable keys, getters and setters (which
+are not run), array holes and named array properties, revoked proxies, and input too deep to walk.
+On Node, every proxy is refused too. In a runtime without `process` (for example Cloudflare Workers
+without `nodejs_compat` and with a compatibility date before 2026-08-04), a proxy cannot be
+detected: it serializes as the data it reports, and its traps run. There, a built-in whose kind only
+a check that throws could identify serializes as its own keys when its prototype is set to
+`Object.prototype` or `null`, and as `{}` if it has none: a `Map`, `Set`, `WeakMap`, `WeakSet`,
+`Date`, `Promise`, `ArrayBuffer`, `SharedArrayBuffer`, boxed number, boolean, symbol or bigint,
+generator, and `Map` or `Set` iterator. Node refuses all of them. JSON input cannot produce such an
+object (decided 2026-11-24, see the README threat model). Typed arrays, `DataView`s and errors
+(where `Error.isError` exists) are still refused there, also with own keys. A boxed string, an
+`arguments` object and any other object with a non-enumerable own `length` are refused too. An
+object that keeps its data in `#private` fields or in slots that permitkit cannot identify (a `URL`,
+a `WeakRef`, an `Intl` object, an array or string iterator), with its prototype set to
+`Object.prototype`, serializes as `{}` in every runtime. The threat model in the README lists the
+checks per runtime. Pass plain JSON data.
 
 | Code                        | Thrown by                                                                                                                              | Meaning                                                                    |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -412,20 +414,20 @@ times log2(`n`) for sorting it. The work bound covers
 everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
 are the steps that `decide()` also runs: validating the query, the checks that read no
 resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
-the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a multiple of the cost of `decide()`:
-`decide()` stops at the first grant that covers a resource and can cost far less on the same input.
-The cost tests of the repository run the most expensive inputs that we found, all valid for the
-validators, and require each to cost at most 20 times `decide()` on one covered resource plus 50 ms
-of CPU, measured in the same run. Entries that have exactly one `in` condition and differ only in
-its values are merged into one entry. So many role assignments that each scope one value of the same
-property give one entry under a grant whose scope is `all` or names only that property. A grant
-scope or an agent grant scope on another property gives each entry a second `in` condition, and such
-entries are not merged. Each deny rule that applies with `n` scope properties can multiply the
-number of entries by `n`. Over a bound, the result is `per_row`, also where the roles of the request
-hold so many grants that visiting them uses the work bound. Because the bounds hold while the filter
-is built, the result can be `per_row` where a later step would have dropped entries (for example
-entries that the agent grant contradicts), or where an entry without conditions would have given
-`all`.
+the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a
+multiple of the cost of `decide()`: `decide()` stops at the first grant that covers a resource and
+can cost far less on the same input. The cost tests of the repository run the most expensive inputs
+that we found, all valid for the validators, and require each to cost at most 20 times `decide()` on
+one covered resource plus 50 ms of CPU, measured in the same run. Entries that have exactly one `in`
+condition and differ only in its values are merged into one entry. So many role assignments that
+each scope one value of the same property give one entry under a grant whose scope is `all` or names
+only that property. A grant scope or an agent grant scope on another property gives each entry a
+second `in` condition, and such entries are not merged. Each deny rule that applies with `n` scope
+properties can multiply the number of entries by `n`. Over a bound, the result is `per_row`, also
+where the roles of the request hold so many grants that visiting them uses the work bound. Because
+the bounds hold while the filter is built, the result can be `per_row` where a later step would have
+dropped entries (for example entries that the agent grant contradicts), or where an entry without
+conditions would have given `all`.
 
 How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
 
@@ -456,7 +458,8 @@ Requests: depth 24, 20,000 values, 1,000 items per array or object, 4,096
 characters per string. Audit records: 300,000 values, and the request inside meets the request
 bounds. Policies: depth 24, 500,000 values, 10,000 items, 4,096 characters.
 
-`evaluateApprovals` checks its options, then bounds its cost before it reads the input, in this order:
+`evaluateApprovals` checks its options, then bounds its cost before it reads the input, in this
+order:
 
 1. At most 20 approvals (`too_many_approvals`). The count is read from the array length, without
    reading any approval. The largest rule needs 10 approvers.

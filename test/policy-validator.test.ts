@@ -1,8 +1,9 @@
 // Named cases for each rule of the policy validator. Each case runs through the hand-written
 // validator and must give the expected verdict and first path, so a failure names the rule. The
 // expected verdicts are those of the earlier Zod schema; test/zod-verdicts.test.ts compares
-// seeded corpora with its recorded verdicts. Cross-references (catalogue, roles, ids, proofTypes with requireProof)
-// are checked in compilePolicy after the validator and are tested in policy.test.ts.
+// seeded corpora with its recorded verdicts. Cross-references (catalogue, roles, ids, proofTypes
+// with requireProof) are checked in compilePolicy after the validator and are tested in
+// policy.test.ts.
 import { describe, expect, it } from "vitest";
 
 import { policyDocument } from "../src/policy-document.js";
