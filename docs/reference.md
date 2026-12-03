@@ -79,9 +79,10 @@ The request is copied and validated once per call, with the size bounds of a req
 values of an action, so a plain-data request passes here exactly if it passes `decide()` with a
 valid action. A request that is not plain data (a getter, a hidden key, a proxy on Node) is refused
 here, also where `{ ...request, action }` would copy it into a plain object that `decide()` accepts.
-No request digest is computed. On a test machine (Node 24, arm64), 30 actions took about
-0.07 ms of CPU time against about 1.8 ms for 30 `decide()` calls, about as much as 1.3
-`decide()` calls. `test/cost.test.ts` checks that the call costs at most a quarter of the loop.
+No request digest is computed. So the call costs much less than one `decide()` call per action:
+the request is validated once, and each distinct action adds only its own evaluation.
+`test/cost.test.ts` checks that 30 actions cost at most a quarter of the CPU time of 30
+`decide()` calls.
 
 Each distinct action name is decided once per call, and an equal name gets an equal entry (a
 separate object) at its position. So the cost grows with the number of distinct actions, not with

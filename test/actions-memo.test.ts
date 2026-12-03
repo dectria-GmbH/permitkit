@@ -38,6 +38,41 @@ const policy = compilePolicy(catalog, {
     exclusiveRequestAndApproveRoles: false,
   },
 });
+const approvalCatalog = defineCatalog({ ticket: { actions: ["read", "refund"] } });
+const approvalPolicy = compilePolicy(approvalCatalog, {
+  schema: 2,
+  version: "p",
+  roles: {
+    r0: {
+      grants: [
+        {
+          id: "g",
+          permissions: ["ticket:read", "ticket:refund"],
+          scope: { kind: "all" },
+          limits: { kind: "unlimited" },
+        },
+      ],
+    },
+    approver: { grants: [] },
+    lead: { grants: [] },
+  },
+  denies: [],
+  approvalRules: [
+    {
+      id: "ap",
+      permissions: ["ticket:refund"],
+      when: { kind: "always" },
+      approvers: 2,
+      eligibleApprovers: { kind: "roles", roles: ["approver", "lead"] },
+      expiresInSeconds: 3600,
+      requireProof: false,
+    },
+  ],
+  separationOfDuties: {
+    requesterNeverApprovesSameType: false,
+    exclusiveRequestAndApproveRoles: false,
+  },
+});
 const request = {
   subject: { type: "human", id: "u1", roles: [{ role: "r0", scope: { kind: "all" } }], act: null },
   resource: { type: "ticket" },
@@ -103,6 +138,39 @@ describe("decideActions decides each distinct action once per call", () => {
     first.rule.id = "changed";
     expect(second.action).toBe("read");
     expect(second.rule.id).toBe("g");
+  });
+
+  it("gives each position its own approval object and approver roles", () => {
+    const names = ["refund", "refund", "refund"];
+    const result = decideActions(approvalPolicy, request, names);
+    const expected = decide(approvalPolicy, { ...request, action: { name: "refund" } });
+    expect(expected.outcome).toBe("approval_required");
+    expect(expected.approval?.approverRoles).toEqual(["approver", "lead"]);
+    type Approval = {
+      ruleId: string;
+      approvers: number;
+      approverRoles: string[];
+      requireProof: boolean;
+      expiresAt: string;
+    };
+    const [first, second, third] = result.actions.map((entry) => entry.approval) as [
+      Approval,
+      Approval,
+      Approval,
+    ];
+    expect(first).toEqual(expected.approval);
+    expect(first).not.toBe(second);
+    expect(first.approverRoles).not.toBe(second.approverRoles);
+    first.ruleId = "changed";
+    first.approvers = 99;
+    first.requireProof = true;
+    first.expiresAt = "changed";
+    first.approverRoles.push("extra");
+    first.approverRoles[0] = "changed";
+    for (const other of [second, third]) expect(other).toEqual(expected.approval);
+    // A later call gets entries that the earlier changes did not reach.
+    const later = decideActions(approvalPolicy, request, ["refund"]);
+    expect(later.actions[0]?.approval).toEqual(expected.approval);
   });
 
   it("treats names such as __proto__ and constructor as plain names", () => {

@@ -189,7 +189,8 @@ describe(`huge built-ins with a swapped prototype (${expectedRuntime} path)`, ()
   });
 });
 
-describe("decideActions against one decide() per action", () => {
+// The timing loop takes several seconds under load; the default 5 s timeout is too short.
+describe("decideActions against one decide() per action", { timeout: 120_000 }, () => {
   /**
    * A list of allowed tools for a user is one decision per tool. decide() copies, validates and
    * hashes the request each time; decideActions() copies and validates it once and hashes it

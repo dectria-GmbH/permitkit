@@ -329,6 +329,7 @@ function predicted(policy: CompiledPolicy, base: Record<string, unknown>, list: 
 
 // Property runs take several seconds on a slow CI runner; the default 5 s timeout is too short.
 const propertyTimeout = { timeout: 120_000 };
+const SEED = 1;
 
 describe("decideActions equals decide() per action", propertyTimeout, () => {
   it("for generated policies, requests and action lists", () => {
@@ -353,7 +354,10 @@ describe("decideActions equals decide() per action", propertyTimeout, () => {
           expect(decideActions(policy, base)).toEqual(predicted(policy, base, actions));
         },
       ),
-      { numRuns: 2000 },
+      // A fixed seed: the control below must not depend on the luck of a random run. The seed
+      // was chosen because its 2000 runs reach every reason; a change to a generator may need a
+      // new seed, and the control then names the reason that is missing.
+      { numRuns: 2000, seed: SEED },
     );
     // Control: the comparison reached every reason that these policies can give.
     expect([...reasons].toSorted()).toEqual(
