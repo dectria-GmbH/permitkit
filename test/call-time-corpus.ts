@@ -1,12 +1,13 @@
 // The calls that the call-time spy tests watch: decide, explain, evaluate, requestDigest,
-// parseRequest, canonicalJson, compilePolicy, reevaluate, toDecisionRecord and decideAndRecord on
-// valid and invalid input, and evaluateApprovals (see approval-call-corpus.ts). Everything is built
+// parseRequest, canonicalJson, compilePolicy, reevaluate, toDecisionRecord, decideAndRecord and
+// decideActions on valid and invalid input, and evaluateApprovals (see approval-call-corpus.ts). Everything is built
 // before a test installs its spies, so the runner itself only calls functions and reads own
 // properties of arrays it built: no iterator, no array method and no inherited property.
 import {
   canonicalJson,
   compilePolicy,
   decide,
+  decideActions,
   decideAndRecord,
   evaluateApprovals,
   reevaluate,
@@ -48,6 +49,7 @@ export const callNames = [
   "reevaluate",
   "toDecisionRecord",
   "decideAndRecord",
+  "decideActions",
   "evaluateApprovals",
 ] as const;
 export type CallName = (typeof callNames)[number];
@@ -216,6 +218,9 @@ function invalidAuthZen(request: AccessRequest): unknown[] {
 export interface CallTimeCorpus {
   readonly policies: readonly CompiledPolicy[];
   readonly requests: readonly unknown[];
+  /** Each request without its action, and lists of actions for decideActions. */
+  readonly withoutAction: readonly unknown[];
+  readonly actionLists: readonly (readonly unknown[] | undefined)[];
   readonly authzen: readonly unknown[];
   readonly policyInputs: readonly unknown[];
   readonly records: readonly RecordCase[];
@@ -225,6 +230,12 @@ export interface CallTimeCorpus {
 export function callTimeCorpus(count: number): CallTimeCorpus {
   const valid = [...replacementRequests(count), ...oneItemRequests];
   const requests: unknown[] = [...valid, ...invalidRequests];
+  const withoutAction = requests.map((request) => {
+    if (typeof request !== "object" || request === null || Array.isArray(request)) return request;
+    const copy: Record<string, unknown> = { ...request };
+    delete copy["action"];
+    return copy;
+  });
   return {
     policies: [
       ...replacementPolicies,
@@ -232,6 +243,13 @@ export function callTimeCorpus(count: number): CallTimeCorpus {
       compilePolicy(replacementCatalog, oneRolePolicyInput),
     ],
     requests,
+    withoutAction,
+    actionLists: [
+      undefined,
+      ["read", "refund", "close", "read"],
+      ["", "x".repeat(129), 7, null, { name: "read" }, "unknown"],
+      [],
+    ],
     authzen: [...valid.map(asAuthZen), ...invalidAuthZen(valid[0] as AccessRequest)],
     policyInputs,
     records: recordCases(),
@@ -268,6 +286,13 @@ export function runCallTimeCorpus(
       watch("requestDigest", () => requestDigest(policy, request));
       watch("parseRequest", () => parseRequest(request));
       watch("canonicalJson", () => [canonicalJson(request), digest(request)]);
+    }
+    for (let index = 0; index < corpus.withoutAction.length; index += 1) {
+      const request = corpus.withoutAction[index];
+      for (let list = 0; list < corpus.actionLists.length; list += 1) {
+        const actions = corpus.actionLists[list] as string[] | undefined;
+        watch("decideActions", () => decideActions(policy, request, actions));
+      }
     }
     for (let index = 0; index < corpus.authzen.length; index += 1) {
       const request = corpus.authzen[index] as AuthZenRequest;

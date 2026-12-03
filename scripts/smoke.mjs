@@ -39,6 +39,15 @@ const denied = core.decide(policy, testing.accessRequest(testing.human("u"), "ti
 assert.equal(allowed.outcome, "allow");
 assert.equal(denied.outcome, "deny");
 assert.equal(denied.reason, "no_grant");
+const { action: _action, ...withoutAction } = testing.accessRequest(
+  testing.human("u", testing.role("reader", testing.everywhere)),
+  "ticket:read",
+);
+const actions = core.decideActions(policy, withoutAction, ["read", "write"]);
+assert.deepEqual(
+  actions.actions.map((entry) => entry.reason),
+  ["granted", "unknown_permission"],
+);
 // Node gives util.types, so the package must not fall back to the portable checks.
 // process.getBuiltinModule needs Node 22.3 or newer, which engines.node promises.
 assert.equal(typeof process.getBuiltinModule, "function", "engines.node promises 22.3 or newer");

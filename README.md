@@ -534,6 +534,28 @@ object does not compile. `toDecisionRecord()` refuses such a decision. For an `a
 call `requestDigest(policy, request)` when you store the request. Details:
 [docs/reference.md](docs/reference.md#decisions-without-the-request-digest).
 
+### Many actions at once
+
+To list what a user may do on one resource, for example the tools that an MCP server shows or the
+buttons of an admin page, pass the request without its action:
+
+```ts
+const { actions } = decideActions(policy, {
+  subject,
+  resource: { type: "ticket", properties: { queue: "billing" } },
+  context: { now: new Date().toISOString() },
+}); // without a list: every catalogue action of "ticket"
+
+actions.filter((entry) => entry.allowed).map((entry) => entry.permission);
+// ["ticket:close", "ticket:read"]
+```
+
+Each entry has the outcome, reason, rule and approval that `decide()` gives for the request with
+that action. The request is copied and validated once, and no request digest is computed, so the
+call costs a fraction of one `decide()` per action. An entry is not a `Decision`: it has no request
+digest and cannot become an audit record. Call `decide()` or `decideAndRecord()` for the action
+that runs. Limits and the rules for the list: [docs/reference.md](docs/reference.md).
+
 ### AuthZEN
 
 `evaluate(policy, request)` accepts an OpenID AuthZEN 1.0 access evaluation request and returns

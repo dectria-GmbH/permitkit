@@ -221,7 +221,7 @@ export const subject: Check<Subject> = (value, path, issues) => {
   return bare({ type, id: subjectId, roles, act });
 };
 
-const action: Check<AccessRequest["action"]> = (value, path, issues) => {
+export const action: Check<AccessRequest["action"]> = (value, path, issues) => {
   if (!isObject(value)) return fail(issues, path, "Expected an action object.");
   const actionName = required(value, "name", path, issues, name);
   const known = knownKeys(value, ["name"], path, issues);
@@ -269,7 +269,7 @@ const context: Check<AccessRequest["context"]> = (value, path, issues) => {
 };
 
 /** The number of actors in the chain of a validated subject. */
-function actorDepth(request: AccessRequest): number {
+function actorDepth(request: Pick<AccessRequest, "subject">): number {
   let depth = 0;
   for (let item = request.subject.act; item !== null; item = item.act) depth += 1;
   return depth;
@@ -290,6 +290,32 @@ export const accessRequest: Check<AccessRequest> = (value, path, issues) => {
     return invalid;
   }
   const request = bare({ subject: who, action: what, resource: on, context: when });
+  if (actorDepth(request) > maxActorDepth) {
+    return fail(
+      issues,
+      at(at(path, "subject"), "act"),
+      `The actor chain is deeper than ${maxActorDepth}.`,
+    );
+  }
+  return request;
+};
+
+/** An access request without its action, as decideActions() reads it. */
+export type RequestWithoutAction = Omit<AccessRequest, "action">;
+
+/**
+ * Validates a request without its action, as the size guard copied it. The rules are those of
+ * accessRequest, field by field, so a request is valid here exactly if it is valid with any
+ * valid action. An `action` key is unknown here and refused.
+ */
+export const requestWithoutAction: Check<RequestWithoutAction> = (value, path, issues) => {
+  if (!isObject(value)) return fail(issues, path, "Expected a request object.");
+  const who = required(value, "subject", path, issues, subject);
+  const on = required(value, "resource", path, issues, resource);
+  const when = required(value, "context", path, issues, context);
+  const known = knownKeys(value, ["subject", "resource", "context"], path, issues);
+  if (who === invalid || on === invalid || when === invalid || !known) return invalid;
+  const request = bare({ subject: who, resource: on, context: when });
   if (actorDepth(request) > maxActorDepth) {
     return fail(
       issues,

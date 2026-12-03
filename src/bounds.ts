@@ -152,6 +152,32 @@ export function ownDataValue(value: unknown, key: string): unknown {
   return item === unusable ? undefined : item;
 }
 
+/**
+ * The items of a plain array with at most `maxLength` items, each read once as an own data
+ * property. The items are not copied: the caller only tests their type. Undefined for anything
+ * else, as in the size guard: not an array, a proxy on Node, another prototype, holes, accessors,
+ * named properties, or too many items.
+ */
+export function plainItems(value: unknown, maxLength: number): unknown[] | undefined {
+  try {
+    if (!isArray(value) || isProxy(value) || getPrototypeOf(value) !== arrayPrototype) {
+      return undefined;
+    }
+    const length: number = value.length;
+    if (length > maxLength || ownKeys(value).length !== length + 1) return undefined;
+    const items: unknown[] = [];
+    for (let index = 0; index < length; index += 1) {
+      const item = dataValue(value, toText(index));
+      if (item === unusable) return undefined;
+      append(items, item);
+    }
+    return items;
+  } catch {
+    // A revoked proxy or a throwing trap: the list cannot be read.
+    return undefined;
+  }
+}
+
 function clone(
   value: unknown,
   depth: number,

@@ -4,7 +4,7 @@ A code never changes its meaning once released. New codes can appear in a minor 
 an unknown decision reason as a deny. The exported objects `reasonCodes`, `reasonHints`,
 `approvalRejectionCodes` and `approvalReasonCodes` hold a short text for each of these codes at run time.
 
-## Decision reasons (`decide`, `explain`, `evaluate`)
+## Decision reasons (`decide`, `explain`, `evaluate`, `decideActions`)
 
 | Code                             | Outcome             | Meaning                                                                                                 |
 | -------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -58,10 +58,51 @@ field or passes the result to `toDecisionRecord` does not compile. The options m
   Before this option it built a record without a digest.
 - `decideAndRecord`, `reevaluate`, `explain`, `evaluate` and `evaluateApprovals` take no such
   option. They always compute the digest.
+- `decideActions` takes no such option. It never computes a request digest, and its entries
+  have no `requestDigest` field.
 - A pinned policy version or digest (`context.policyVersion`, `context.policyDigest`) is checked
   as before. `decision.policy.digest` is the policy digest and is always present.
 - For `approval_required`, call `requestDigest(policy, request)` when you store the request.
   Approvals bind to that value.
+
+## Many actions (`decideActions`)
+
+`decideActions(policy, request, actions?)` decides several actions on one resource for one
+subject, for example to list the tools or buttons that a user may use. `request` is an access
+request without `action`. Entry `i` of the result has the `outcome`, `allowed`, `reason`, `rule`
+and `approval` that `decide(policy, { ...request, action: { name: actions[i] } })` gives. Without
+`actions`, it decides every action that the catalogue lists for `resource.type`, in catalogue
+order, and none for a type that the catalogue does not list. Without a list, every catalogue action
+of the resource type is decided, with no cap: the catalogue is operator data.
+
+The request is copied and validated once per call, with the size bounds of a request minus the two
+values of an action, so a plain-data request passes here exactly if it passes `decide()` with a
+valid action. A request that is not plain data (a getter, a hidden key, a proxy on Node) is refused
+here, also where `{ ...request, action }` would copy it into a plain object that `decide()` accepts.
+No request digest is computed. So the call costs much less than one `decide()` call per action:
+the request is validated once, and each distinct action adds only its own evaluation.
+`test/cost.test.ts` checks that 30 actions cost at most a quarter of the CPU time of 30
+`decide()` calls.
+
+Each distinct action name is decided once per call, and an equal name gets an equal entry (a
+separate object) at its position. So the cost grows with the number of distinct actions, not with
+the length of the list. The worst case is a list of 1,000 distinct names, which is up to 1,000
+evaluations of the permission checks in one call.
+
+| Input or result | Rule                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `request`       | A request without `action`. A request that has an `action` key is refused: `valid` is `false`, and every listed action is a deny with `invalid_request` (no entries without a list). |
+| `actions`       | A plain array of at most 1,000 items, read as data. Anything else (a proxy on Node, getters, holes, named properties) gives `valid: false` and no entries.                           |
+| Each item       | Not a string, or not a valid action name (1 to 128 characters): a deny with `invalid_request` for that item. Duplicates give one entry each.                                         |
+| `valid`         | `false` if the request is not valid or the list cannot be read.                                                                                                                      |
+| `policy`        | The version and digest of the policy, as in `Decision.policy`.                                                                                                                       |
+| `actions[i]`    | `action` (the item, or `null` if it is not a string), `permission` (`<resource.type>:<action>`, or `null` if the request or the name is not valid), then the decision fields.        |
+
+An entry has no `policy` and no `requestDigest`, so it is not a `Decision`: TypeScript refuses it
+as the argument of `toDecisionRecord()`, and in plain JavaScript `toDecisionRecord()` throws
+`digest_missing` for it. Use the entries to show what a user may do. Before an action runs, call
+`decide()` or `decideAndRecord()` for that action: the decision then carries the request digest
+that approvals and audit records bind to.
 
 ## Approval results (`evaluateApprovals`)
 
@@ -238,10 +279,13 @@ removed in that window is not seen, the same limit as a self-removing `then`.
 ## Errors
 
 permitkit throws only for programming and configuration errors. Decisions never throw for bad
-requests, including throwing getters and revoked proxies; they deny. `decide`, `explain` and
-`evaluate` throw only `policy_unknown`. Any other failure inside them, for example from a
+requests, including throwing getters and revoked proxies; they deny. `decide`, `explain`,
+`evaluate` and `decideActions` throw only `policy_unknown`. Any other failure inside them, for example from a
 built-in that was changed before permitkit loaded, gives a deny with reason `invalid_request`,
-`rule: null` and `requestDigest: null`. `catalog_invalid` is also
+`rule: null` and `requestDigest: null`. In `decideActions`, such a failure gives that deny for
+the action it hit. A failure in the shared part gives `valid: false` with one `invalid_request`
+deny per listed item, and no entries without a list. Only a failure in the outer call, or in
+reading the list, gives `valid: false` and no entries. `catalog_invalid` is also
 thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not create.
 `canonicalJson` and `digest` throw `not_canonical`, never a raw error: for objects whose prototype
 is not `Object.prototype`, `null` or `Array.prototype`, built-ins that the runtime's checks identify
@@ -262,16 +306,16 @@ identify (a `URL`, a `WeakRef`, an `Intl` object, an array or string iterator), 
 set to `Object.prototype`, serializes as `{}` in every runtime. The threat model in the README lists
 the checks per runtime. Pass plain JSON data.
 
-| Code                        | Thrown by                                                                                              | Meaning                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `catalog_invalid`           | `defineCatalog`                                                                                        | The catalogue definition is not valid. See `issues`.                       |
-| `policy_invalid`            | `compilePolicy`                                                                                        | The policy document is not valid. See `issues`.                            |
-| `policy_schema_unsupported` | `compilePolicy`                                                                                        | The document has another `schema` value than 2. No automatic migration.    |
-| `policy_unknown`            | `decide`, `explain`, `evaluate`, `evaluateApprovals`, `reevaluate`, `decideAndRecord`, `requestDigest` | The policy did not come from `compilePolicy`.                              |
-| `request_invalid`           | `requestDigest`                                                                                        | The request does not match the schema.                                     |
-| `options_invalid`           | `evaluateApprovals`                                                                                    | The options are not `{ verifiers: [...] }`, or two verifiers share a type. |
-| `digest_missing`            | `toDecisionRecord`                                                                                     | The decision has no `requestDigest`, for example from the opt-out.         |
-| `not_canonical`             | `canonicalJson`, `digest`                                                                              | The value has no exact JSON form, or is not plain data.                    |
+| Code                        | Thrown by                                                                                                               | Meaning                                                                    |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `catalog_invalid`           | `defineCatalog`                                                                                                         | The catalogue definition is not valid. See `issues`.                       |
+| `policy_invalid`            | `compilePolicy`                                                                                                         | The policy document is not valid. See `issues`.                            |
+| `policy_schema_unsupported` | `compilePolicy`                                                                                                         | The document has another `schema` value than 2. No automatic migration.    |
+| `policy_unknown`            | `decide`, `explain`, `evaluate`, `decideActions`, `evaluateApprovals`, `reevaluate`, `decideAndRecord`, `requestDigest` | The policy did not come from `compilePolicy`.                              |
+| `request_invalid`           | `requestDigest`                                                                                                         | The request does not match the schema.                                     |
+| `options_invalid`           | `evaluateApprovals`                                                                                                     | The options are not `{ verifiers: [...] }`, or two verifiers share a type. |
+| `digest_missing`            | `toDecisionRecord`                                                                                                      | The decision has no `requestDigest`, for example from the opt-out.         |
+| `not_canonical`             | `canonicalJson`, `digest`                                                                                               | The value has no exact JSON form, or is not plain data.                    |
 
 Each `PermitkitError` has `code`, `hint` and, for validation errors, `issues` with `path`,
 `message` and `hint`. The codes are stable. The wording of issue messages is not part of the API

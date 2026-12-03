@@ -23,6 +23,7 @@ export type {
   AgentGrant,
   AgentGrantEntry,
   RoleAssignment,
+  RequestWithoutAction,
   Scalar,
   Subject,
 } from "./request.js";
@@ -38,6 +39,9 @@ export type {
   ParsedRequest,
   TraceStep,
 } from "./decide.js";
+
+export { decideActions } from "./actions.js";
+export type { ActionDecision, ActionDecisions } from "./actions.js";
 
 export { evaluateApprovals } from "./approval.js";
 export type {
