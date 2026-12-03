@@ -405,9 +405,9 @@ each 64 characters of a property name, a value or an internal entry key; and, on
 condition, these units again for building it, and for a value list of `n` values twice these units
 times log2(`n`) for sorting it. The work bound covers
 everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
-are the steps that `decide()` also runs: validating and hashing the query, the checks that read no
+are the steps that `decide()` also runs: validating the query, the checks that read no
 resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
-the separation of duties check. The work bound is not a multiple of the cost of `decide()`:
+the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a multiple of the cost of `decide()`:
 `decide()` stops at the first grant that covers a resource and can cost far less on the same input.
 The cost tests of the repository run the most expensive inputs that we found, all valid for the
 validators, and require each to cost at most 20 times `decide()` on one covered resource plus 50 ms
