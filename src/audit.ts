@@ -2,7 +2,7 @@ import { boundedSnapshot, wrapperBounds } from "./bounds.js";
 import { canonicalJson } from "./canonical.js";
 import { decide, parseRequest, type Decision } from "./decide.js";
 import { isPermitkitError, PermitkitError } from "./errors.js";
-import { append } from "./intrinsics.js";
+import { append, ownDataValue } from "./intrinsics.js";
 import { isCompiledPolicy, type CompiledPolicy } from "./policy.js";
 import { storedRecord } from "./record.js";
 import type { AccessRequest } from "./request.js";
@@ -44,23 +44,40 @@ function actorChainOf(request: AccessRequest | null): ActorChainEntry[] {
 /**
  * Builds the audit record for a decision. Pass the same plain data that was decided; if the
  * object has getters, use decideAndRecord() so both read one copy.
+ * Throws PermitkitError `digest_missing` for a decision without a request digest, for example
+ * from decide() with `{ requestDigest: false }`: a record never drops the digest.
  */
 export function toDecisionRecord(request: unknown, decision: Decision): DecisionRecord {
+  // Read once, as an own data property: an inherited value from a changed Object.prototype
+  // or a getter could put a digest into the record that decide() never computed. A null digest
+  // is valid only for an invalid request, which has the reason invalid_request.
+  const digestValue: unknown = ownDataValue(decision, "requestDigest");
+  const nullAllowed = ownDataValue(decision, "reason") === "invalid_request";
+  if (typeof digestValue !== "string" && !(digestValue === null && nullAllowed)) {
+    throw new PermitkitError(
+      "digest_missing",
+      "toDecisionRecord() needs a decision with requestDigest, from decide() without the opt-out.",
+    );
+  }
   const parsed = parseRequest(request);
   try {
-    return buildRecord(parsed.ok ? parsed.request : null, decision);
+    return buildRecord(parsed.ok ? parsed.request : null, decision, digestValue);
   } catch {
-    return buildRecord(null, decision);
+    return buildRecord(null, decision, digestValue);
   }
 }
 
-function buildRecord(evaluated: AccessRequest | null, decision: Decision): DecisionRecord {
+function buildRecord(
+  evaluated: AccessRequest | null,
+  decision: Decision,
+  requestDigestValue: string | null,
+): DecisionRecord {
   const actorChain = actorChainOf(evaluated);
   return {
     schema: "permitkit.decision/2",
     policy: decision.policy,
     request: evaluated,
-    requestDigest: decision.requestDigest,
+    requestDigest: requestDigestValue,
     actorChain,
     outcome: decision.outcome,
     reason: decision.reason,
@@ -162,5 +179,5 @@ export function decideAndRecord(
   }
   // On a parse failure, do not read the caller's object again: decide on null, which denies.
   const decision = decide(policy, evaluated);
-  return { decision, record: buildRecord(evaluated, decision) };
+  return { decision, record: buildRecord(evaluated, decision, decision.requestDigest) };
 }

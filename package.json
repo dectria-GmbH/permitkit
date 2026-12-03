@@ -55,6 +55,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run --maxWorkers=2",
+    "bench": "vitest run --maxWorkers=2 --silent=false test/decide-benchmark.test.ts",
     "smoke": "node scripts/smoke.mjs && node --experimental-vm-modules scripts/smoke-vm.mjs",
     "bundle-check": "node scripts/bundle-check.mjs",
     "consumer-types": "tsc -p test/consumer/tsconfig.json",

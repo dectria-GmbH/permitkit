@@ -31,6 +31,7 @@ export { decide, explain, parseRequest, permissionOf, requestDigest } from "./de
 export type {
   ApprovalRequirement,
   Decision,
+  DecisionWithoutDigest,
   Explanation,
   MatchedRule,
   Outcome,

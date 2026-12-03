@@ -33,6 +33,32 @@ permitkit, or a built-in that was changed before permitkit loaded), the result i
 `invalid_request`, also for a request that would be valid. A built-in that caller code replaces
 after permitkit loads changes no decision (see the README threat model).
 
+## Decisions without the request digest
+
+`decide(policy, request, { requestDigest: false })` returns the same decision as
+`decide(policy, request)`, without the `requestDigest` field. The field is absent, not `null`:
+`null` means an invalid request. The type is `DecisionWithoutDigest`, so code that reads the
+field or passes the result to `toDecisionRecord` does not compile. The options must be the literal
+`{ requestDigest: false }`: a boolean variable or a non-const object does not compile.
+
+- The digest is SHA-256 over the canonical request. It is about half of the CPU cost of a
+  decision (see `test/decide-benchmark.test.ts`).
+- Only an own data property `requestDigest` with the value `false` turns the digest off. Any
+  other options value computes the digest: an inherited key, a getter, a revoked proxy or a
+  proxy whose trap throws. A proxy that reports `requestDigest: false` as own data turns it off.
+- If the digest computation itself fails inside permitkit, the default path gives the deny with
+  `invalid_request` (see Errors). The opt-out does not run that step, so it decides normally.
+- `toDecisionRecord` reads `requestDigest` as an own data property. It throws `digest_missing`
+  if the value is not a string or `null`: for such a result, for a copy of it, and for any other
+  decision without the field. A `null` digest passes only for the reason `invalid_request`.
+  Before this option it built a record without a digest.
+- `decideAndRecord`, `reevaluate`, `explain`, `evaluate` and `evaluateApprovals` take no such
+  option. They always compute the digest.
+- A pinned policy version or digest (`context.policyVersion`, `context.policyDigest`) is checked
+  as before. `decision.policy.digest` is the policy digest and is always present.
+- For `approval_required`, call `requestDigest(policy, request)` when you store the request.
+  Approvals bind to that value.
+
 ## Approval results (`evaluateApprovals`)
 
 How to await the result safely: see "Promises in `evaluateApprovals`" in the README threat model.
@@ -240,6 +266,7 @@ the checks per runtime. Pass plain JSON data.
 | `policy_unknown`            | `decide`, `explain`, `evaluate`, `evaluateApprovals`, `reevaluate`, `decideAndRecord`, `requestDigest` | The policy did not come from `compilePolicy`.                              |
 | `request_invalid`           | `requestDigest`                                                                                        | The request does not match the schema.                                     |
 | `options_invalid`           | `evaluateApprovals`                                                                                    | The options are not `{ verifiers: [...] }`, or two verifiers share a type. |
+| `digest_missing`            | `toDecisionRecord`                                                                                     | The decision has no `requestDigest`, for example from the opt-out.         |
 | `not_canonical`             | `canonicalJson`, `digest`                                                                              | The value has no exact JSON form, or is not plain data.                    |
 
 Each `PermitkitError` has `code`, `hint` and, for validation errors, `issues` with `path`,

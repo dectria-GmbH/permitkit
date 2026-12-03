@@ -6,7 +6,8 @@ export type ErrorCode =
   | "not_canonical"
   | "policy_unknown"
   | "request_invalid"
-  | "options_invalid";
+  | "options_invalid"
+  | "digest_missing";
 
 export interface PolicyIssue {
   /** Path into the policy document, for example `roles.editor.grants.0.scope.queue`. */
@@ -24,6 +25,8 @@ const errorHints: Record<ErrorCode, string> = {
     "Pass only JSON values: plain objects, arrays, strings, finite numbers, booleans, null.",
   options_invalid: "Pass options as { verifiers: [...] } with one verifier per proof type.",
   request_invalid: "Validate the request with parseRequest(), or read explain() issues.",
+  digest_missing:
+    "Record a decision from decide() without { requestDigest: false }, or use decideAndRecord().",
   policy_unknown:
     "Pass a policy that compilePolicy returned in this process. Do not build policy objects by hand.",
 };

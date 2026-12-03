@@ -24,6 +24,7 @@ import {
   contains,
   isoOf,
   newSet,
+  ownDataValue,
   setAdd,
   setHas,
   weakMapGet,
@@ -59,6 +60,13 @@ export interface Decision {
   readonly requestDigest: string | null;
 }
 
+/**
+ * A decision from `decide(policy, request, { requestDigest: false })`. It has every field of a
+ * Decision except `requestDigest`, which is absent: the request digest was not computed. Call
+ * requestDigest() if you need it later, for example to collect approvals.
+ */
+export type DecisionWithoutDigest = Omit<Decision, "requestDigest">;
+
 export type TraceStep =
   | { step: "validate"; ok: boolean; issues: { path: string; message: string }[] }
   | { step: "policy_version"; ok: boolean; pinned: string | null; loaded: string }
@@ -88,19 +96,52 @@ export interface Explanation {
 }
 
 /**
+ * Decides without the request digest. The decision is the same as without the option, but the
+ * result has no `requestDigest` field. The digest is about half the cost of a decision; skip
+ * it if you do not record or approve the decision. toDecisionRecord() refuses such a result.
+ */
+export function decide(
+  policy: CompiledPolicy,
+  request: unknown,
+  options: { readonly requestDigest: false },
+): DecisionWithoutDigest;
+/**
  * Decides a request against a compiled policy. The result depends only on the policy and the
  * request (including context.now), so the same inputs always give the same decision.
  * Deny by default: without a covering grant the outcome is `deny`.
  */
-export function decide(policy: CompiledPolicy, request: unknown): Decision {
-  return guarded(policy, () => run(policy, request, undefined));
+export function decide(policy: CompiledPolicy, request: unknown): Decision;
+// The options are a rest parameter, so decide.length stays 2 as in 0.1.0.
+export function decide(
+  policy: CompiledPolicy,
+  request: unknown,
+  ...rest: [options?: { readonly requestDigest: false }]
+): Decision | DecisionWithoutDigest {
+  // Index 0 only if it exists: an empty array would read index 0 through Array.prototype.
+  const withDigest = digestWanted(rest.length > 0 ? rest[0] : undefined);
+  return guarded(policy, withDigest, () => run(policy, request, undefined, withDigest));
 }
 
 /** Like decide(), plus every evaluation step and a fix hint for the reason code. */
 export function explain(policy: CompiledPolicy, request: unknown): Explanation {
   const steps: TraceStep[] = [];
-  const decision = guarded(policy, () => run(policy, request, steps));
+  const decision = guarded(policy, true, () => run(policy, request, steps, true));
   return { decision, hint: reasonHints[decision.reason], steps };
+}
+
+/**
+ * False only for an own data property `requestDigest` that is exactly `false`. Any other options
+ * value, also one that cannot be read, keeps the default: the digest is computed. An inherited
+ * key is not read, so a changed Object.prototype cannot turn the digest off.
+ */
+function digestWanted(options: unknown): boolean {
+  if (typeof options !== "object" || options === null) return true;
+  try {
+    return ownDataValue(options, "requestDigest") !== false;
+  } catch {
+    // A revoked Proxy or a throwing getOwnPropertyDescriptor trap.
+    return true;
+  }
 }
 
 /** The permission name of a request: `<resource.type>:<action.name>`. */
@@ -256,25 +297,53 @@ function utc(value: string): string {
 
 const oversized = "The input exceeds the size bounds (depth, nodes, array or string length).";
 
-function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefined): Decision {
+function run(
+  policy: CompiledPolicy,
+  input: unknown,
+  trace: TraceStep[] | undefined,
+  withDigest: true,
+): Decision;
+function run(
+  policy: CompiledPolicy,
+  input: unknown,
+  trace: TraceStep[] | undefined,
+  withDigest: boolean,
+): Decision | DecisionWithoutDigest;
+function run(
+  policy: CompiledPolicy,
+  input: unknown,
+  trace: TraceStep[] | undefined,
+  withDigest: boolean,
+): Decision | DecisionWithoutDigest {
   const internal: PolicyInternals | undefined = internalsOf(policy);
   if (internal === undefined) {
     throw new PermitkitError("policy_unknown", "decide() needs a policy from compilePolicy().");
   }
   const policyRef = { version: policy.version, digest: policy.digest };
-  const deny = (
+  // Null until the request is valid. Without the digest, the field is absent, not null: null
+  // means an invalid request.
+  let requestDigestValue: string | null = null;
+  const decisionOf = (
+    outcome: Outcome,
     reason: ReasonCode,
-    requestDigestValue: string | null,
-    rule: MatchedRule | null = null,
-  ): Decision => ({
-    outcome: "deny",
-    allowed: false,
-    reason,
-    rule,
-    approval: null,
-    policy: policyRef,
-    requestDigest: requestDigestValue,
-  });
+    rule: MatchedRule | null,
+    approval: ApprovalRequirement | null,
+  ): Decision | DecisionWithoutDigest => {
+    const allowed = outcome === "allow";
+    return withDigest
+      ? {
+          outcome,
+          allowed,
+          reason,
+          rule,
+          approval,
+          policy: policyRef,
+          requestDigest: requestDigestValue,
+        }
+      : { outcome, allowed, reason, rule, approval, policy: policyRef };
+  };
+  const deny = (reason: ReasonCode, rule: MatchedRule | null = null) =>
+    decisionOf("deny", reason, rule, null);
 
   // Each trace step is appended, not pushed: see append in intrinsics.ts.
   const record = (step: TraceStep): void => {
@@ -283,9 +352,9 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
 
   const parsed = parseRequest(input);
   record({ step: "validate", ok: parsed.ok, issues: parsed.ok ? [] : parsed.issues });
-  if (!parsed.ok) return deny("invalid_request", null);
+  if (!parsed.ok) return deny("invalid_request");
   const request = parsed.request;
-  const requestDigestValue = digestOfRequest(policy, request);
+  if (withDigest) requestDigestValue = digestOfRequest(policy, request);
   const now = instant(request.context.now);
 
   const pinned = request.context.policyVersion ?? null;
@@ -294,12 +363,12 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
     (pinned === null || pinned === policy.version) &&
     (pinnedDigest === null || pinnedDigest === policy.digest);
   record({ step: "policy_version", ok: versionOk, pinned, loaded: policy.version });
-  if (!versionOk) return deny("policy_version_mismatch", requestDigestValue);
+  if (!versionOk) return deny("policy_version_mismatch");
 
   const permission = permissionOf(request);
   const known = policy.catalog.isPermission(permission);
   record({ step: "permission", ok: known, permission });
-  if (!known) return deny("unknown_permission", requestDigestValue);
+  if (!known) return deny("unknown_permission");
 
   const actor = request.subject.act;
   if (actor !== null) {
@@ -310,7 +379,7 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
       reason,
       grantId: actor.grant?.id ?? null,
     });
-    if (reason !== null) return deny(reason, requestDigestValue);
+    if (reason !== null) return deny(reason);
     // A chain acts for one principal. A prior actor's grant from someone else would hide that
     // person behind the request, where the requester exclusion of dual approval cannot see them.
     // A revoked or expired grant upstream also ends the chain. Prior grants grant nothing, so
@@ -323,7 +392,7 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
           priorReason === "agent_grant_actor_mismatch"
             ? "agent_grant_principal_mismatch"
             : priorReason;
-        return deny(mapped, requestDigestValue);
+        return deny(mapped);
       }
     }
   }
@@ -339,7 +408,7 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
     if (rule === undefined) throw new Error("A deny rule could not be read.");
     const matched = denyRuleMatches(rule, request.subject, permission, properties);
     record({ step: "deny_rule", id: rule.id, matched });
-    if (matched) return deny("denied_by_rule", requestDigestValue, { kind: "deny", id: rule.id });
+    if (matched) return deny("denied_by_rule", { kind: "deny", id: rule.id });
   }
 
   let matchedGrant: MatchedRule | null = null;
@@ -400,7 +469,7 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
       break search;
     }
   }
-  if (matchedGrant === null) return deny(closestFailure ?? "no_grant", requestDigestValue);
+  if (matchedGrant === null) return deny(closestFailure ?? "no_grant");
 
   if (actor !== null && actor.grant !== null) {
     let covered = false;
@@ -416,7 +485,7 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
       record({ step: "agent_grant_entry", index, result });
       covered = result === "matched";
     }
-    if (!covered) return deny("agent_grant_insufficient", requestDigestValue);
+    if (!covered) return deny("agent_grant_insufficient");
   }
 
   const approvalRule = internal.approvalRules.get(permission);
@@ -434,40 +503,24 @@ function run(policy: CompiledPolicy, input: unknown, trace: TraceStep[] | undefi
       ok: conflicting.length === 0,
       conflictingRoles: conflicting,
     });
-    if (conflicting.length > 0) return deny("sod_role_conflict", requestDigestValue);
+    if (conflicting.length > 0) return deny("sod_role_conflict");
   }
 
   if (approvalRule !== undefined) {
     const applies = whenApplies(approvalRule.when, properties);
     record({ step: "approval_rule", id: approvalRule.id, applies });
     if (applies) {
-      return {
-        outcome: "approval_required",
-        allowed: false,
-        reason: "approval_required",
-        rule: matchedGrant,
-        approval: {
-          ruleId: approvalRule.id,
-          approvers: approvalRule.approvers,
-          approverRoles,
-          requireProof: approvalRule.requireProof,
-          expiresAt: isoOf(now + approvalRule.expiresInSeconds * 1000),
-        },
-        policy: policyRef,
-        requestDigest: requestDigestValue,
-      };
+      return decisionOf("approval_required", "approval_required", matchedGrant, {
+        ruleId: approvalRule.id,
+        approvers: approvalRule.approvers,
+        approverRoles,
+        requireProof: approvalRule.requireProof,
+        expiresAt: isoOf(now + approvalRule.expiresInSeconds * 1000),
+      });
     }
   }
 
-  return {
-    outcome: "allow",
-    allowed: true,
-    reason: "granted",
-    rule: matchedGrant,
-    approval: null,
-    policy: policyRef,
-    requestDigest: requestDigestValue,
-  };
+  return decisionOf("allow", "granted", matchedGrant, null);
 }
 
 /** Every time check is written so that an unreadable time counts as a failed check. */
@@ -493,7 +546,17 @@ function agentGrantValidity(actor: Actor, principal: Subject, now: number): Reas
  * library internals throw; the result must still be a deny, built here without array methods
  * that such pollution can break.
  */
-function guarded(policy: CompiledPolicy, evaluate: () => Decision): Decision {
+function guarded(policy: CompiledPolicy, withDigest: true, evaluate: () => Decision): Decision;
+function guarded(
+  policy: CompiledPolicy,
+  withDigest: boolean,
+  evaluate: () => Decision | DecisionWithoutDigest,
+): Decision | DecisionWithoutDigest;
+function guarded(
+  policy: CompiledPolicy,
+  withDigest: boolean,
+  evaluate: () => Decision | DecisionWithoutDigest,
+): Decision | DecisionWithoutDigest {
   // The documented error of decide() and explain(), decided before the try from the registry
   // alone. Inside the try, no error can become a throw.
   if (internalsOf(policy) === undefined) {
@@ -504,14 +567,24 @@ function guarded(policy: CompiledPolicy, evaluate: () => Decision): Decision {
   } catch {
     // Every error denies, also a PermitkitError, and no property of it is read. Under accessor
     // pollution, internals can throw a caller-made error whose code getter lies or throws.
-    return {
-      outcome: "deny",
-      allowed: false,
-      reason: "invalid_request",
-      rule: null,
-      approval: null,
-      policy: { version: policy.version, digest: policy.digest },
-      requestDigest: null,
-    };
+    const policyRef = { version: policy.version, digest: policy.digest };
+    return withDigest
+      ? {
+          outcome: "deny",
+          allowed: false,
+          reason: "invalid_request",
+          rule: null,
+          approval: null,
+          policy: policyRef,
+          requestDigest: null,
+        }
+      : {
+          outcome: "deny",
+          allowed: false,
+          reason: "invalid_request",
+          rule: null,
+          approval: null,
+          policy: policyRef,
+        };
   }
 }

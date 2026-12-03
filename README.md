@@ -443,6 +443,19 @@ version that produced decisions. It checks consistency, not integrity: the diges
 so whoever can write the log can write a consistent forged record. Sign or chain the audit log if
 you need tamper evidence.
 
+### Decisions without the digest
+
+```ts
+const decision = decide(policy, request, { requestDigest: false });
+```
+
+The request digest is about half of the CPU cost of a decision. If you do not record or approve a
+decision, skip it. The decision is the same; only the `requestDigest` field is absent, and the
+type shows that. Pass the literal `{ requestDigest: false }`: a boolean variable or a non-const
+object does not compile. `toDecisionRecord()` refuses such a decision. For an `approval_required` outcome,
+call `requestDigest(policy, request)` when you store the request. Details:
+[docs/reference.md](docs/reference.md#decisions-without-the-request-digest).
+
 ### AuthZEN
 
 `evaluate(policy, request)` accepts an OpenID AuthZEN 1.0 access evaluation request and returns
