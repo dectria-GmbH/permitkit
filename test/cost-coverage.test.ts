@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,8 +29,10 @@ function run(
 ) {
   const directory = mkdtempSync(join(tmpdir(), "cost-coverage-"));
   directories.push(directory);
-  const indexFile = join(directory, "index.ts");
-  const testFile = join(directory, "cost.test.ts");
+  mkdirSync(join(directory, "src"));
+  mkdirSync(join(directory, "test"));
+  const indexFile = join(directory, "src", "index.ts");
+  const testFile = join(directory, "test", "cost.test.ts");
   writeFileSync(indexFile, indexSource);
   writeFileSync(testFile, costTest);
   const result = spawnSync(process.execPath, [script, ...args, indexFile, testFile], {
@@ -176,5 +178,57 @@ describe("cost coverage check", () => {
   it("fails on a missing name when COST_COVERAGE_STRICT=1", () => {
     const result = run("", [], index, { COST_COVERAGE_STRICT: "1" });
     expect(result.status).toBe(1);
+  });
+
+  it("does not count a method definition in an object or a class", () => {
+    const costTest = [
+      "const double = { alpha(x) { return x; }, async renamed(x): Promise<number> { return 1; } };",
+      "class Fake { static gamma<T>(x: T): T { return x; } get delta() { return 1; } }",
+    ].join("\n");
+    const result = run(costTest);
+    expect(result.status).toBe(1);
+    for (const name of ["alpha", "renamed", "gamma"]) {
+      expect(result.stdout).toContain(`no cost test calls ${name} `);
+    }
+  });
+
+  it("still counts a call that is followed by a block or a ternary", () => {
+    const result = run("if (ok) { alpha(1) }\nconst v = ok ? renamed(2) : { a: 1 };\ngamma(3);\n");
+    expect(result.status).toBe(0);
+  });
+
+  it("counts a namespace import only if it names the index file", () => {
+    for (const path of ["../src/testing/index.js", "./other/index.js", "../src/other.js"]) {
+      const result = run(`import * as x from "${path}";\nx.alpha(1);\n`);
+      expect(result.stdout).toContain("no cost test calls alpha");
+    }
+    for (const path of ["../src/index.js", "../src/index.ts", "../src/index"]) {
+      const result = run(`import * as x from "${path}";\nx.alpha(1);\n`);
+      expect(result.stdout).not.toContain("calls alpha");
+    }
+  });
+
+  it("does not count a nested property call or a non-awaited import", () => {
+    const nested = run('import * as x from "../src/index.js";\nx.y.alpha(1);\n');
+    expect(nested.stdout).toContain("no cost test calls alpha");
+    const lazy = run('const x = import("../src/index.js");\nx.alpha(1);\n');
+    expect(lazy.stdout).toContain("no cost test calls alpha");
+  });
+
+  it("reads non-ASCII names and a comparison in an initializer", () => {
+    const source = "export const café = 1;\nexport const a = b < c, d = 2;";
+    const result = run("", ["--strict"], source);
+    for (const name of ["café", "a", "d"]) {
+      expect(result.stdout).toContain(`no cost test calls ${name} `);
+    }
+  });
+
+  it("exits 2 for a default export in a list and for three file arguments", () => {
+    const list = run("alpha(1);", [], "export { alpha as default };");
+    expect(list.status).toBe(2);
+    expect(list.stderr).toContain("unsupported export form");
+    const three = spawnSync(process.execPath, [script, "a", "b", "c"], { encoding: "utf8" });
+    expect(three.status).toBe(2);
+    expect(three.stderr).toContain("at most two files");
   });
 });

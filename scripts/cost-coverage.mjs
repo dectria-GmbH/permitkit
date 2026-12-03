@@ -6,11 +6,18 @@
 // no import side effects, and sees the same names that a reviewer sees in the file.
 //
 // Usage: node scripts/cost-coverage.mjs [--strict] [index file] [cost test file]
+// Known limits (each can only show a wrong "covered", and only in contrived code):
+//   - The namespace receiver is matched by name, not by scope: a parameter with the same name
+//     as a namespace import elsewhere in the file counts as the namespace.
+//   - A regex literal directly after `}` or `)` is read as a division, so a call inside it counts.
+//   - Text inside a string that looks like a namespace import is read as an import.
+//
 //   A call counts if it is bare (`name(`, `name<T>(`) or on a namespace import of the index.
 //   default: warn mode, one line per missing name, exit 0.
 //   --strict (or COST_COVERAGE_STRICT=1): exit 1 if any name is missing.
 //   unreadable file or unsupported syntax: exit 2.
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -112,7 +119,7 @@ export function sanitize(source, keepStrings = false) {
     }
     if (i >= source.length) throw new UsageError("unterminated regex literal");
     i += 1;
-    while (i < source.length && /[\w$]/.test(source[i])) i += 1;
+    while (i < source.length && /[\p{ID_Continue}$]/u.test(source[i])) i += 1;
     return "0";
   }
 
@@ -141,7 +148,7 @@ export function sanitize(source, keepStrings = false) {
         const isRegex =
           previous === "" ||
           regexKeywords.has(previous) ||
-          (previous.length === 1 && !/[\w$)\]}]/.test(previous));
+          (previous.length === 1 && !/[\p{ID_Continue}$)\]}]/u.test(previous));
         if (isRegex) {
           out += skipRegex();
           previous = "0";
@@ -150,9 +157,9 @@ export function sanitize(source, keepStrings = false) {
           previous = char;
           i += 1;
         }
-      } else if (/[\w$]/.test(char)) {
+      } else if (/[\p{ID_Start}$_]/u.test(char)) {
         const start = i;
-        while (i < source.length && /[\w$]/.test(source[i])) i += 1;
+        while (i < source.length && /[\p{ID_Continue}$]/u.test(source[i])) i += 1;
         previous = source.slice(start, i);
         out += previous;
       } else {
@@ -187,8 +194,8 @@ export function runtimeExports(indexSource) {
     else if (code[at] === "}") depth -= 1;
     else if (
       depth === 0 &&
-      /^export(?![\w$])/.test(code.slice(at, at + 7)) &&
-      !/[\w$.]/.test(code[at - 1] ?? " ")
+      /^export(?![\p{ID_Continue}$])/u.test(code.slice(at, at + 7)) &&
+      !/[\p{ID_Continue}$.]/u.test(code[at - 1] ?? " ")
     ) {
       const fail = () => {
         throw new UsageError(
@@ -209,7 +216,8 @@ function readExport(code, from, names, fail) {
       const text = specifier.trim();
       if (text === "" || /^type\s/.test(text)) continue;
       const exported = text.split(/\s+as\s+/).pop();
-      if (!/^[\w$]+$/.test(exported)) fail();
+      if (exported === "default" || !/^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(exported))
+        fail();
       names.add(exported);
     }
     return;
@@ -217,7 +225,7 @@ function readExport(code, from, names, fail) {
   match = /^\s*(?:declare\s+)?(?:type|interface)\s/.exec(rest);
   if (match) return;
   match =
-    /^\s*(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(?:abstract\s+)?class|(?:const\s+)?enum|namespace|module)\s*([\w$]+)/.exec(
+    /^\s*(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(?:abstract\s+)?class|(?:const\s+)?enum|namespace|module)\s*([\p{ID_Start}$_][\p{ID_Continue}$]*)/u.exec(
       rest,
     );
   if (match) {
@@ -236,20 +244,22 @@ function readExport(code, from, names, fail) {
 function readDeclarators(code, from, names, fail) {
   let at = from;
   for (;;) {
-    const name = /^\s*([\w$]+)/.exec(code.slice(at));
+    const name = /^\s*([\p{ID_Start}$_][\p{ID_Continue}$]*)/u.exec(code.slice(at));
     if (!name) fail();
     names.add(name[1]);
     at += name[0].length;
     let depth = 0;
     let comma = false;
+    let annotation = /^\s*:/.test(code.slice(at));
     while (at < code.length) {
       const char = code[at];
       if (char === "=" && code[at + 1] === ">") {
         at += 2;
         continue;
       }
-      if ("([{<".includes(char)) depth += 1;
-      else if (")]}>".includes(char)) depth -= 1;
+      if (char === "=" && annotation && depth <= 0) annotation = false;
+      if ("([{".includes(char) || (annotation && char === "<")) depth += 1;
+      else if (")]}".includes(char) || (annotation && char === ">")) depth -= 1;
       else if (depth <= 0 && char === ",") {
         comma = true;
         at += 1;
@@ -267,42 +277,95 @@ function readDeclarators(code, from, names, fail) {
 }
 
 /** Names that the test source binds to the namespace of the index module. */
-function namespaceNames(testSource, indexTail) {
+export function namespaceNames(testSource, isIndex) {
   const code = sanitize(testSource, true);
   const path = String.raw`(["'])([^"']*)\2`;
   const found = new Set();
   const forms = [
-    new RegExp(String.raw`import\s*\*\s*as\s+([\w$]+)\s+from\s*${path}`, "g"),
     new RegExp(
-      String.raw`(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?import\s*\(\s*${path}\s*\)`,
-      "g",
+      String.raw`\bimport\s*\*\s*as\s+([\p{ID_Start}$_][\p{ID_Continue}$]*)\s+from\s*${path}`,
+      "gu",
+    ),
+    new RegExp(
+      String.raw`\b(?:const|let|var)\s+([\p{ID_Start}$_][\p{ID_Continue}$]*)\s*=\s*await\s+import\s*\(\s*${path}\s*\)`,
+      "gu",
     ),
   ];
   for (const form of forms) {
     for (const match of code.matchAll(form)) {
-      if (indexTail.test(match[3])) found.add(match[1]);
+      if (isIndex(match[3])) found.add(match[1]);
     }
   }
   return [...found];
 }
 
+function withoutExtension(path) {
+  return resolve(path).replace(/\.(?:[cm]?js|[cm]?ts)$/, "");
+}
+
+/** A function to test whether an import specifier names the index file (relative paths only). */
+export function indexMatcher(indexPath, testPath) {
+  const index = withoutExtension(indexPath);
+  return (specifier) =>
+    specifier.startsWith(".") && withoutExtension(resolve(dirname(testPath), specifier)) === index;
+}
+
+const modifiers =
+  /(?:\b(?:async|static|get|set|public|private|protected|readonly|override|abstract)\s+|\*\s*)*$/;
+
+/** Index of the `)` that closes the `(` at `open`, or -1. Strings are already blanked. */
+function closingParen(code, open) {
+  let depth = 0;
+  for (let at = open; at < code.length; at += 1) {
+    if (code[at] === "(") depth += 1;
+    else if (code[at] === ")" && (depth -= 1) === 0) return at;
+  }
+  return -1;
+}
+
+/**
+ * True if the `(` at `open` starts a method definition (`decide(x) {`, `decide(x): T {`, also
+ * after async, static, get, set or `*`) and not a call: it sits at member position, and its
+ * parameter list is followed by a body.
+ */
+function isMethodDefinition(code, nameStart, open) {
+  const before = code.slice(0, nameStart).replace(modifiers, "").trimEnd().slice(-1);
+  if (before !== "" && !"{,;}".includes(before)) return false;
+  const close = closingParen(code, open);
+  if (close === -1) return false;
+  const after = code.slice(close + 1);
+  if (/^\s*\{/.test(after)) return true;
+  if (!/^\s*:/.test(after)) return false;
+  for (const char of after.slice(after.indexOf(":") + 1)) {
+    if (char === "{") return true;
+    if (";),=]".includes(char)) return false;
+  }
+  return false;
+}
+
 /**
  * True if the test source calls the export: a bare call `name(` or `name<T>(`, or a call on a
  * namespace import of the index (`pk.name(`). Another `.name(` (for example a hash `.digest(`)
- * is a different function and does not count.
+ * is a different function and does not count. A function or method definition is no call.
  */
-export function callsName(testSource, name, indexTail = /(?:^|\/)index(?:\.[jt]s)?$/) {
+export function callsName(testSource, name, namespaces = []) {
   const code = sanitize(testSource);
   const escaped = name.replace(/\$/g, "\\$");
+  const id = String.raw`\p{ID_Continue}$`;
   const tail = String.raw`\s*(?:<[^()]*?>)?\s*(?:\?\.)?\(`;
-  const patterns = [new RegExp(String.raw`(?<![\w$.])${escaped}${tail}`, "g")];
-  for (const space of namespaceNames(testSource, indexTail)) {
+  const patterns = [new RegExp(String.raw`(?<![${id}.])${escaped}${tail}`, "gu")];
+  for (const space of namespaces) {
     const receiver = space.replace(/\$/g, "\\$");
-    patterns.push(new RegExp(String.raw`(?<![\w$.])${receiver}\s*\??\.\s*${escaped}${tail}`, "g"));
+    patterns.push(
+      new RegExp(String.raw`(?<![${id}.])${receiver}\s*\??\.\s*${escaped}${tail}`, "gu"),
+    );
   }
-  for (const pattern of patterns) {
+  for (const [position, pattern] of patterns.entries()) {
     for (const match of code.matchAll(pattern)) {
-      if (!/\bfunction\s*\*?\s*$/.test(code.slice(0, match.index))) return true;
+      if (/\bfunction\s*\*?\s*$/.test(code.slice(0, match.index))) continue;
+      const open = match.index + match[0].length - 1;
+      if (position === 0 && isMethodDefinition(code, match.index, open)) continue;
+      return true;
     }
   }
   return false;
@@ -329,7 +392,8 @@ function main(argv) {
   const evaluators = runtimeExports(read(indexPath)).filter((name) => !notEvaluators.has(name));
   if (evaluators.length === 0) throw new UsageError(`no evaluator found in ${indexPath}`);
   const testSource = read(testPath);
-  const missing = evaluators.filter((name) => !callsName(testSource, name));
+  const namespaces = namespaceNames(testSource, indexMatcher(indexPath, testPath));
+  const missing = evaluators.filter((name) => !callsName(testSource, name, namespaces));
 
   for (const name of missing) {
     console.log(`cost-coverage: no cost test calls ${name} (src/index.ts export)`);
