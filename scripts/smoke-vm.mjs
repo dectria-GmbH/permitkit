@@ -192,10 +192,19 @@ function run(api, apiTesting, wrap) {
     { permission: "ticket:write" },
   ]);
   const matrix = JSON.stringify(apiTesting.permissionMatrix(policy, subjects, cases));
+  // The request without its action, for decideActions.
+  const withoutAction = (queue) => {
+    const { action: _action, ...rest } = request(queue);
+    return wrap(rest);
+  };
   const value = wrap({ text: "Grüße 😀 \ud800", list: [1, 2.5, null] });
   return {
     allowed: api.decide(policy, request("a")).outcome,
     denied: api.decide(policy, request("b")).reason,
+    actions: api
+      .decideActions(policy, withoutAction("a"), wrap(["read", "write", "delete"]))
+      .actions.map((entry) => entry.reason)
+      .join(","),
     catalogDigest: catalog.digest,
     policyDigest: policy.digest,
     requestDigest: api.requestDigest(policy, request("a")),
@@ -212,6 +221,7 @@ assert.ok(
   inVm.matrix.indexOf('"subject":"amy"') < inVm.matrix.indexOf('"subject":"zed"'),
   "matrix order",
 );
+assert.equal(inVm.actions, "granted,no_grant,unknown_permission");
 assert.equal(inVm.digest, inVm.sha256OfCanonical, "digest differs from node:crypto");
 assert.deepEqual(inVm, inNode, "results in the context differ from Node");
 console.log("smoke ok: dist loads and decides without process, Buffer or require");

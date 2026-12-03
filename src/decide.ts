@@ -15,6 +15,7 @@ import {
   accessRequest,
   type AccessRequest,
   type Actor,
+  type RequestWithoutAction,
   type Scalar,
   type Subject,
 } from "./request.js";
@@ -66,6 +67,9 @@ export interface Decision {
  * requestDigest() if you need it later, for example to collect approvals.
  */
 export type DecisionWithoutDigest = Omit<Decision, "requestDigest">;
+
+/** The part of a decision that one permission decides: no policy, no request digest. */
+export type Verdict = Omit<Decision, "policy" | "requestDigest">;
 
 export type TraceStep =
   | { step: "validate"; ok: boolean; issues: { path: string; message: string }[] }
@@ -323,14 +327,14 @@ function run(
   // Null until the request is valid. Without the digest, the field is absent, not null: null
   // means an invalid request.
   let requestDigestValue: string | null = null;
-  const decisionOf = (
-    outcome: Outcome,
-    reason: ReasonCode,
-    rule: MatchedRule | null,
-    approval: ApprovalRequirement | null,
-  ): Decision | DecisionWithoutDigest => {
-    const allowed = outcome === "allow";
-    return withDigest
+  const decisionOf = ({
+    outcome,
+    allowed,
+    reason,
+    rule,
+    approval,
+  }: Verdict): Decision | DecisionWithoutDigest =>
+    withDigest
       ? {
           outcome,
           allowed,
@@ -341,9 +345,6 @@ function run(
           requestDigest: requestDigestValue,
         }
       : { outcome, allowed, reason, rule, approval, policy: policyRef };
-  };
-  const deny = (reason: ReasonCode, rule: MatchedRule | null = null) =>
-    decisionOf("deny", reason, rule, null);
 
   // Each trace step is appended, not pushed: see append in intrinsics.ts.
   const record = (step: TraceStep): void => {
@@ -352,53 +353,127 @@ function run(
 
   const parsed = parseRequest(input);
   record({ step: "validate", ok: parsed.ok, issues: parsed.ok ? [] : parsed.issues });
-  if (!parsed.ok) return deny("invalid_request");
+  if (!parsed.ok) return decisionOf(denial("invalid_request"));
   const request = parsed.request;
   if (withDigest) requestDigestValue = digestOfRequest(policy, request);
-  const now = instant(request.context.now);
+  const evaluation = evaluationOf(internal, policy, request);
 
+  record({
+    step: "policy_version",
+    ok: evaluation.versionOk,
+    pinned: evaluation.pinned,
+    loaded: policy.version,
+  });
+  if (!evaluation.versionOk) return decisionOf(denial("policy_version_mismatch"));
+  return decisionOf(permissionDecision(evaluation, permissionOf(request), record));
+}
+
+/**
+ * The part of a decision that does not depend on the permission: the validated request, the
+ * request time and the policy pin. decide() makes one per call, decideActions() one per call
+ * for all its actions. The agent grant checks run on first use and are kept.
+ */
+export interface Evaluation {
+  readonly internal: PolicyInternals;
+  readonly policy: CompiledPolicy;
+  readonly request: RequestWithoutAction;
+  readonly now: number;
+  readonly pinned: string | null;
+  readonly versionOk: boolean;
+  /** The reasons of the agent grant checks: the current actor, then the prior actors. */
+  agentReasons: { readonly current: ReasonCode | null; readonly prior: ReasonCode | null } | null;
+  heldRoles: Set<string> | null;
+}
+
+/** Builds the evaluation for a validated request. */
+export function evaluationOf(
+  internal: PolicyInternals,
+  policy: CompiledPolicy,
+  request: RequestWithoutAction,
+): Evaluation {
   const pinned = request.context.policyVersion ?? null;
   const pinnedDigest = request.context.policyDigest ?? null;
-  const versionOk =
-    (pinned === null || pinned === policy.version) &&
-    (pinnedDigest === null || pinnedDigest === policy.digest);
-  record({ step: "policy_version", ok: versionOk, pinned, loaded: policy.version });
-  if (!versionOk) return deny("policy_version_mismatch");
+  return {
+    internal,
+    policy,
+    request,
+    now: instant(request.context.now),
+    pinned,
+    versionOk:
+      (pinned === null || pinned === policy.version) &&
+      (pinnedDigest === null || pinnedDigest === policy.digest),
+    agentReasons: null,
+    heldRoles: null,
+  };
+}
 
-  const permission = permissionOf(request);
-  const known = policy.catalog.isPermission(permission);
-  record({ step: "permission", ok: known, permission });
-  if (!known) return deny("unknown_permission");
+/** A deny for a reason, without an approval. */
+function denial(reason: ReasonCode, rule: MatchedRule | null = null): Verdict {
+  return { outcome: "deny", allowed: false, reason, rule, approval: null };
+}
 
-  const actor = request.subject.act;
-  if (actor !== null) {
-    const reason = agentGrantValidity(actor, request.subject, now);
-    record({
-      step: "agent_grant",
-      ok: reason === null,
-      reason,
-      grantId: actor.grant?.id ?? null,
-    });
-    if (reason !== null) return deny(reason);
-    // A chain acts for one principal. A prior actor's grant from someone else would hide that
-    // person behind the request, where the requester exclusion of dual approval cannot see them.
-    // A revoked or expired grant upstream also ends the chain. Prior grants grant nothing, so
-    // their coverage is not checked.
-    for (let prior = actor.act; prior !== null; prior = prior.act) {
-      if (prior.grant === null) continue;
-      const priorReason = agentGrantValidity(prior, request.subject, now);
+/** The agent grant checks of the request, computed once per evaluation. */
+function agentReasonsOf(
+  evaluation: Evaluation,
+  actor: Actor,
+): NonNullable<Evaluation["agentReasons"]> {
+  if (evaluation.agentReasons !== null) return evaluation.agentReasons;
+  const subject = evaluation.request.subject;
+  const current = agentGrantValidity(actor, subject, evaluation.now);
+  let prior: ReasonCode | null = null;
+  // A chain acts for one principal. A prior actor's grant from someone else would hide that
+  // person behind the request, where the requester exclusion of dual approval cannot see them.
+  // A revoked or expired grant upstream also ends the chain. Prior grants grant nothing, so
+  // their coverage is not checked.
+  if (current === null) {
+    for (let item = actor.act; item !== null; item = item.act) {
+      if (item.grant === null) continue;
+      const priorReason = agentGrantValidity(item, subject, evaluation.now);
       if (priorReason !== null) {
-        const mapped =
+        prior =
           priorReason === "agent_grant_actor_mismatch"
             ? "agent_grant_principal_mismatch"
             : priorReason;
-        return deny(mapped);
+        break;
       }
     }
   }
+  const reasons = { current, prior };
+  evaluation.agentReasons = reasons;
+  return reasons;
+}
+
+/**
+ * Decides one permission for an evaluation whose request is valid and whose policy pin holds.
+ * The checks run in the documented order from the catalogue check on.
+ */
+export function permissionDecision(
+  evaluation: Evaluation,
+  permission: string,
+  record: (step: TraceStep) => void,
+): Verdict {
+  const { internal, policy, request } = evaluation;
+
+  const known = policy.catalog.isPermission(permission);
+  record({ step: "permission", ok: known, permission });
+  if (!known) return denial("unknown_permission");
+
+  const actor = request.subject.act;
+  if (actor !== null) {
+    const reasons = agentReasonsOf(evaluation, actor);
+    record({
+      step: "agent_grant",
+      ok: reasons.current === null,
+      reason: reasons.current,
+      grantId: actor.grant?.id ?? null,
+    });
+    if (reasons.current !== null) return denial(reasons.current);
+    if (reasons.prior !== null) return denial(reasons.prior);
+  }
 
   const properties = request.resource.properties;
-  const heldRoles = heldRolesOf(request.subject);
+  evaluation.heldRoles ??= heldRolesOf(request.subject);
+  const heldRoles = evaluation.heldRoles;
   // Index loops, no for-of: an early exit closes an iterator, and closing reads `return`
   // through the prototype chain, which a polluted Object.prototype supplies.
   for (let index = 0; index < internal.denies.length; index += 1) {
@@ -408,7 +483,7 @@ function run(
     if (rule === undefined) throw new Error("A deny rule could not be read.");
     const matched = denyRuleMatches(rule, request.subject, permission, properties);
     record({ step: "deny_rule", id: rule.id, matched });
-    if (matched) return deny("denied_by_rule", { kind: "deny", id: rule.id });
+    if (matched) return denial("denied_by_rule", { kind: "deny", id: rule.id });
   }
 
   let matchedGrant: MatchedRule | null = null;
@@ -469,7 +544,7 @@ function run(
       break search;
     }
   }
-  if (matchedGrant === null) return deny(closestFailure ?? "no_grant");
+  if (matchedGrant === null) return denial(closestFailure ?? "no_grant");
 
   if (actor !== null && actor.grant !== null) {
     let covered = false;
@@ -485,7 +560,7 @@ function run(
       record({ step: "agent_grant_entry", index, result });
       covered = result === "matched";
     }
-    if (!covered) return deny("agent_grant_insufficient");
+    if (!covered) return denial("agent_grant_insufficient");
   }
 
   const approvalRule = internal.approvalRules.get(permission);
@@ -503,24 +578,30 @@ function run(
       ok: conflicting.length === 0,
       conflictingRoles: conflicting,
     });
-    if (conflicting.length > 0) return deny("sod_role_conflict");
+    if (conflicting.length > 0) return denial("sod_role_conflict");
   }
 
   if (approvalRule !== undefined) {
     const applies = whenApplies(approvalRule.when, properties);
     record({ step: "approval_rule", id: approvalRule.id, applies });
     if (applies) {
-      return decisionOf("approval_required", "approval_required", matchedGrant, {
-        ruleId: approvalRule.id,
-        approvers: approvalRule.approvers,
-        approverRoles,
-        requireProof: approvalRule.requireProof,
-        expiresAt: isoOf(now + approvalRule.expiresInSeconds * 1000),
-      });
+      return {
+        outcome: "approval_required",
+        allowed: false,
+        reason: "approval_required",
+        rule: matchedGrant,
+        approval: {
+          ruleId: approvalRule.id,
+          approvers: approvalRule.approvers,
+          approverRoles,
+          requireProof: approvalRule.requireProof,
+          expiresAt: isoOf(evaluation.now + approvalRule.expiresInSeconds * 1000),
+        },
+      };
     }
   }
 
-  return decisionOf("allow", "granted", matchedGrant, null);
+  return { outcome: "allow", allowed: true, reason: "granted", rule: matchedGrant, approval: null };
 }
 
 /** Every time check is written so that an unreadable time counts as a failed check. */

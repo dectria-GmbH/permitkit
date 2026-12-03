@@ -4,8 +4,11 @@ import {
   decide,
   PermitkitError,
   toDecisionRecord,
+  type ActionDecision,
+  type ActionDecisions,
   type CompiledPolicy,
   type Decision,
+  type DecisionRecord,
   type DecisionWithoutDigest,
   type PriorRequest,
 } from "../../dist/index.js";
@@ -57,3 +60,18 @@ export const noDigest: unknown = skipped.requestDigest;
 export const noRecord: unknown = toDecisionRecord({}, skipped);
 // @ts-expect-error Only the literal false turns the digest off.
 export const notBoolean: unknown = decide(policy, {}, { requestDigest: Boolean(policy) });
+
+/** The permissions that a decideActions() result allows. */
+export function allowedPermissions(result: ActionDecisions): (string | null)[] {
+  return result.actions.filter((entry) => entry.allowed).map((entry) => entry.permission);
+}
+
+/** An entry of decideActions() has no request digest, so it cannot become an audit record. */
+export function recordOf(request: unknown, entry: ActionDecision): DecisionRecord {
+  // @ts-expect-error An ActionDecision is not a Decision.
+  return toDecisionRecord(request, entry);
+}
+
+/** Nor can it stand where a Decision is expected. */
+// @ts-expect-error An ActionDecision is not a Decision.
+export const asDecision: (entry: ActionDecision) => Decision = (entry) => entry;

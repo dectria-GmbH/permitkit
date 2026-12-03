@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { canonicalJson, decide, PermitkitError } from "../src/index.js";
+import {
+  canonicalJson,
+  compilePolicy,
+  decide,
+  decideActions,
+  defineCatalog,
+  PermitkitError,
+} from "../src/index.js";
 import { accessRequest, everywhere, human, role } from "../src/testing/index.js";
 import { policy } from "./fixtures.js";
 import { expectedRuntime } from "./runtime.js";
@@ -180,4 +187,137 @@ describe(`huge built-ins with a swapped prototype (${expectedRuntime} path)`, ()
       });
     }
   });
+});
+
+describe("decideActions against one decide() per action", () => {
+  /**
+   * A list of allowed tools for a user is one decision per tool. decide() copies, validates and
+   * hashes the request each time; decideActions() copies and validates it once and hashes it
+   * never. The budget is a ratio of the two, measured in the same run, so that load on the
+   * machine changes both sides. Measured on 2026-11-30 at load 600: 0.07 ms against 1.8 ms
+   * (ratio 0.04), so the budget of 0.25 leaves a margin of about six.
+   */
+  const actions = Array.from({ length: 30 }, (_, index) => `a${String(index).padStart(2, "0")}`);
+  const toolCatalog = defineCatalog({
+    tool: { actions, scopes: ["workspace"], limits: ["amount"] },
+  });
+  const all = { kind: "all" } as const;
+  const unlimited = { kind: "unlimited" } as const;
+  const toolPolicy = compilePolicy(toolCatalog, {
+    schema: 2,
+    version: "tools",
+    roles: {
+      member: {
+        grants: [
+          {
+            id: "member-tools",
+            permissions: actions.slice(0, 20).map((name) => `tool:${name}`),
+            scope: { kind: "match", properties: { workspace: ["w1", "w2"] } },
+            limits: unlimited,
+          },
+        ],
+      },
+      admin: {
+        grants: [
+          {
+            id: "admin-tools",
+            permissions: actions.map((name) => `tool:${name}`),
+            scope: all,
+            limits: { kind: "range", properties: { amount: { min: null, max: 1000 } } },
+          },
+        ],
+      },
+      viewer: { grants: [] },
+    },
+    denies: [
+      {
+        id: "no-agent-a29",
+        permissions: ["tool:a29"],
+        subjectTypes: ["agent"],
+        scope: all,
+      },
+    ],
+    approvalRules: [
+      {
+        id: "a28-dual",
+        permissions: ["tool:a28"],
+        when: { kind: "always" },
+        approvers: 2,
+        eligibleApprovers: { kind: "permission" },
+        expiresInSeconds: 3600,
+        requireProof: false,
+      },
+    ],
+    separationOfDuties: {
+      requesterNeverApprovesSameType: false,
+      exclusiveRequestAndApproveRoles: false,
+    },
+  });
+  /** A member who is also admin, through an agent whose grant covers half of the tools. */
+  const request = {
+    subject: {
+      type: "human",
+      id: "u-17",
+      roles: [
+        { role: "member", scope: { kind: "match", properties: { workspace: ["w1"] } } },
+        { role: "admin", scope: all },
+        { role: "viewer", scope: all },
+      ],
+      act: {
+        type: "agent",
+        id: "assistant-1",
+        grant: {
+          id: "grant-1",
+          principalId: "u-17",
+          principalType: "human",
+          agentId: "assistant-1",
+          entries: [
+            {
+              permissions: actions.slice(0, 15).map((name) => `tool:${name}`),
+              scope: all,
+              limits: unlimited,
+            },
+            { permissions: ["tool:a28", "tool:a29"], scope: all, limits: unlimited },
+          ],
+          notBefore: null,
+          expiresAt: "2027-01-01T00:00:00.000Z",
+          revokedAt: null,
+        },
+        act: null,
+      },
+    },
+    resource: { type: "tool", properties: { workspace: "w1", amount: 10 } },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  };
+  const iterations = 20;
+  const rounds = 5;
+  const ratio = 0.25;
+
+  const bulk = () => decideActions(toolPolicy, request, actions).actions.map((item) => item.reason);
+  const loop = () =>
+    actions.map((name) => decide(toolPolicy, { ...request, action: { name } }).reason);
+
+  it("decides 30 actions for at most a quarter of the CPU time of 30 decide() calls", ({
+    annotate,
+  }) => {
+    expect(bulk()).toEqual(loop());
+    expect(new Set(bulk())).toEqual(
+      new Set(["granted", "agent_grant_insufficient", "approval_required", "denied_by_rule"]),
+    );
+    // The lowest of several runs is the one least disturbed by load. The sides alternate, so
+    // that a burst of load hits both.
+    let bulkMs = Infinity;
+    let loopMs = Infinity;
+    for (let round = 0; round < rounds; round += 1) {
+      bulkMs = Math.min(bulkMs, timed(() => repeat(bulk)).ms / iterations);
+      loopMs = Math.min(loopMs, timed(() => repeat(loop)).ms / iterations);
+    }
+    const message = `30 actions: decideActions ${bulkMs.toFixed(3)} ms, 30 x decide ${loopMs.toFixed(3)} ms of CPU per call`;
+    void annotate(message);
+    expect({ message, cheaper: bulkMs <= ratio * loopMs }).toEqual({ message, cheaper: true });
+  });
+
+  function repeat(run: () => unknown): void {
+    for (let index = 0; index < iterations; index += 1) run();
+  }
 });
