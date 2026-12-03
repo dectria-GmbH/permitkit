@@ -280,13 +280,18 @@ removed in that window is not seen, the same limit as a self-removing `then`.
 
 permitkit throws only for programming and configuration errors. Decisions never throw for bad
 requests, including throwing getters and revoked proxies; they deny. `decide`, `explain`,
-`evaluate` and `decideActions` throw only `policy_unknown`. Any other failure inside them, for example from a
-built-in that was changed before permitkit loaded, gives a deny with reason `invalid_request`,
-`rule: null` and `requestDigest: null`. In `decideActions`, such a failure gives that deny for
-the action it hit. A failure in the shared part gives `valid: false` with one `invalid_request`
-deny per listed item, and no entries without a list. Only a failure in the outer call, or in
-reading the list, gives `valid: false` and no entries. `catalog_invalid` is also
-thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not create.
+`evaluate`, `decideActions` and `scopeFilter` throw only `policy_unknown`. Any other failure inside
+`decide`, `explain` and `evaluate`, for example from a built-in that was changed before permitkit
+loaded, gives a deny with reason `invalid_request`, `rule: null` and `requestDigest: null`.
+`decideActions` handles a failure in three ways. A failure while it decides one action gives
+a deny with `invalid_request` for that action only; its `permission` stays set. A failure while it
+copies or validates the request, or while it reads the clock, gives `valid: false` with one
+`invalid_request` deny per listed item, and no entries without a list. A failure anywhere else
+in the call, or in reading the list, gives `valid: false` and no entries. An item that is not a
+valid action name is a deny for that item and keeps `valid: true`. Entries of `decideActions`
+have no `requestDigest` field, not even `null`. A failure inside `scopeFilter` gives kind `none`
+with reason `invalid_request`. Only its own work bound gives `per_row` with `too_complex`.
+`catalog_invalid` is also thrown when `compilePolicy` gets a catalogue that `defineCatalog` did not create.
 `canonicalJson` and `digest` throw `not_canonical`, never a raw error: for objects whose prototype
 is not `Object.prototype`, `null` or `Array.prototype`, built-ins that the runtime's checks identify
 by their internal slots (on Node a `Map` or `Date`, also with a swapped prototype; fewer kinds in
