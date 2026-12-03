@@ -180,6 +180,7 @@ describe("no built-in runs at call time", () => {
       spy.active = "decide";
       const list = [2, 1];
       list.toSorted((left, right) => left - right);
+      // oxlint-disable-next-line typescript/no-meaningless-void-operator -- the read itself is what the spy records.
       void globalThis.Set;
       const empty: unknown[] = [];
       empty[0] = 1;

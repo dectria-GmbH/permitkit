@@ -17,7 +17,7 @@
   "engines": {
     "node": ">=22.3.0"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.25.1",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -63,12 +63,12 @@
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build && pnpm smoke && pnpm bundle-check && pnpm consumer-types && pnpm pack-check"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
-    "fast-check": "4.10.3",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
+    "@types/node": "26.6.11",
+    "fast-check": "4.11.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
     "prettier": "3.10.1",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   }
 }

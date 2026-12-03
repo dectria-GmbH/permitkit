@@ -129,7 +129,9 @@ describe("no inherited reads on the decision path", () => {
       hit.active = "decide";
       const empty: unknown[] = [];
       const value: Record<string, unknown> = {};
+      // oxlint-disable-next-line typescript/no-meaningless-void-operator -- the read itself is what the spy records.
       void value["pattern"];
+      // oxlint-disable-next-line typescript/no-meaningless-void-operator -- the read itself is what the spy records.
       void empty[0];
       hit.active = "";
     });
