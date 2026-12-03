@@ -6,16 +6,27 @@
 // no import side effects, and sees the same names that a reviewer sees in the file.
 //
 // Usage: node scripts/cost-coverage.mjs [--strict] [index file] [cost test file]
-// Known limits (each can only show a wrong "covered", and only in contrived code):
-//   - The namespace receiver is matched by name, not by scope: a parameter with the same name
-//     as a namespace import elsewhere in the file counts as the namespace.
-//   - A regex literal directly after `}` or `)` is read as a division, so a call inside it counts.
-//   - Text inside a string that looks like a namespace import is read as an import.
-//
 //   A call counts if it is bare (`name(`, `name<T>(`) or on a namespace import of the index.
 //   default: warn mode, one line per missing name, exit 0.
 //   --strict (or COST_COVERAGE_STRICT=1): exit 1 if any name is missing.
 //   unreadable file or unsupported syntax: exit 2.
+//
+// Known limits. The check reads text, not types or scopes.
+//   May count a call that is not one (a wrong "covered"):
+//   - A bare name is not tied to an import: a local helper with an export's name counts.
+//   - The namespace receiver is matched by name, not by scope.
+//   - Text inside a string that looks like a namespace import is read as an import.
+//   - A regex literal directly after `}` or `)` is read as a division, so a call inside it counts.
+//   - Definition forms that are not detected: decorated methods, accessor, declare and abstract
+//     members, overload, interface and type-literal signatures, a method after a field without
+//     semicolon, a return type that is an arrow type.
+//   - `const x = await import(...).then(...)` is read as a namespace binding of x.
+//   May miss a real call (a wrong "missing"):
+//   - An aliased named import: `import { decide as run }`, then `run(`.
+//   - A default import together with a namespace import in one statement.
+//   - Bracket access: `ns["decide"](`.
+//   - A directory import such as `../src`.
+//   - A call followed by a newline and a block statement, read as a method definition.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -197,6 +197,13 @@ describe("cost coverage check", () => {
     expect(result.status).toBe(0);
   });
 
+  it("counts a call in a condition and in a return statement", () => {
+    const result = run(
+      "if (alpha(x)) {\n  return 1;\n}\nfunction f() { return renamed(x); }\nfunction g() { return gamma(x) }\n",
+    );
+    expect(result.status).toBe(0);
+  });
+
   it("counts a namespace import only if it names the index file", () => {
     for (const path of ["../src/testing/index.js", "./other/index.js", "../src/other.js"]) {
       const result = run(`import * as x from "${path}";\nx.alpha(1);\n`);
