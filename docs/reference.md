@@ -306,16 +306,16 @@ identify (a `URL`, a `WeakRef`, an `Intl` object, an array or string iterator), 
 set to `Object.prototype`, serializes as `{}` in every runtime. The threat model in the README lists
 the checks per runtime. Pass plain JSON data.
 
-| Code                        | Thrown by                                                                                                               | Meaning                                                                    |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `catalog_invalid`           | `defineCatalog`                                                                                                         | The catalogue definition is not valid. See `issues`.                       |
-| `policy_invalid`            | `compilePolicy`                                                                                                         | The policy document is not valid. See `issues`.                            |
-| `policy_schema_unsupported` | `compilePolicy`                                                                                                         | The document has another `schema` value than 2. No automatic migration.    |
-| `policy_unknown`            | `decide`, `explain`, `evaluate`, `decideActions`, `evaluateApprovals`, `reevaluate`, `decideAndRecord`, `requestDigest` | The policy did not come from `compilePolicy`.                              |
-| `request_invalid`           | `requestDigest`                                                                                                         | The request does not match the schema.                                     |
-| `options_invalid`           | `evaluateApprovals`                                                                                                     | The options are not `{ verifiers: [...] }`, or two verifiers share a type. |
-| `digest_missing`            | `toDecisionRecord`                                                                                                      | The decision has no `requestDigest`, for example from the opt-out.         |
-| `not_canonical`             | `canonicalJson`, `digest`                                                                                               | The value has no exact JSON form, or is not plain data.                    |
+| Code                        | Thrown by                                                                                                                              | Meaning                                                                    |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `catalog_invalid`           | `defineCatalog`                                                                                                                        | The catalogue definition is not valid. See `issues`.                       |
+| `policy_invalid`            | `compilePolicy`                                                                                                                        | The policy document is not valid. See `issues`.                            |
+| `policy_schema_unsupported` | `compilePolicy`                                                                                                                        | The document has another `schema` value than 2. No automatic migration.    |
+| `policy_unknown`            | `decide`, `explain`, `evaluate`, `decideActions`, `evaluateApprovals`, `reevaluate`, `decideAndRecord`, `requestDigest`, `scopeFilter` | The policy did not come from `compilePolicy`.                              |
+| `request_invalid`           | `requestDigest`                                                                                                                        | The request does not match the schema.                                     |
+| `options_invalid`           | `evaluateApprovals`                                                                                                                    | The options are not `{ verifiers: [...] }`, or two verifiers share a type. |
+| `digest_missing`            | `toDecisionRecord`                                                                                                                     | The decision has no `requestDigest`, for example from the opt-out.         |
+| `not_canonical`             | `canonicalJson`, `digest`                                                                                                              | The value has no exact JSON form, or is not plain data.                    |
 
 Each `PermitkitError` has `code`, `hint` and, for validation errors, `issues` with `path`,
 `message` and `hint`. The codes are stable. The wording of issue messages is not part of the API
@@ -344,6 +344,85 @@ try {
 The private field also makes the `PermitkitError` type nominal. An object literal with `code`,
 `hint` and `issues` no longer satisfies the type; create errors with `new PermitkitError(...)`.
 `name` stays a writable `string`, so a subclass can set its own name.
+
+## Scope filters (`scopeFilter`)
+
+`scopeFilter(policy, query)` answers "on which resources of this type may this subject do this
+action" as data, so that a list query can filter in the database instead of calling `decide()`
+per row. `query` is an access request without a resource instance: `subject`, `action`,
+`context`, and `resource: { type }`. It passes the same size guard and validator as a request to
+`decide()`. A query whose resource has `id` or `properties` is refused. `scopeFilter` throws only
+`policy_unknown`; an invalid query and any internal failure give `none` with reason
+`invalid_request`.
+
+Every kind except `per_row` admits exactly the resources for which `decide()` gives `allow`, for
+the same subject, action and context. A resource for which `decide()` gives `approval_required`
+is not admitted. This holds for every resource whose request is valid, that is whose properties
+are within the request bounds and are strings, finite numbers, booleans or `null`; `decide()`
+denies any other resource with `invalid_request`. The bounds count the whole request: a subject
+that uses up most of them (for example a very large agent grant) leaves no room for properties,
+and `decide()` then refuses every resource while the filter can still admit some.
+
+| Kind      | Fields                            | Meaning                                                                                                                                                                                                                                   |
+| --------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `all`     | `policy`                          | Every resource of the type.                                                                                                                                                                                                               |
+| `any`     | `matches`, `policy`               | A resource that meets every condition of at least one entry of `matches`. Each entry is a non-empty list of conditions.                                                                                                                   |
+| `none`    | `reason`, `policy`                | No resource. `reason` is `invalid_request` if the query was refused or `scopeFilter` failed inside; otherwise a reason code that `decide()` gives for every resource of the type, or `null` if the reasons differ or were not worked out. |
+| `per_row` | `reason: "too_complex"`, `policy` | No filter: the filter would exceed the bounds below. Call `decide()` for each resource.                                                                                                                                                   |
+
+`policy` holds the `version` and `digest` of the policy, as in a decision. Treat a kind that you
+do not know as `per_row`.
+
+Conditions. Each condition names one resource `property`, and includes a type test: a missing
+property, `null` or a value of the other type never meets it.
+
+| Kind     | Fields       | Met when the property is                                                     |
+| -------- | ------------ | ---------------------------------------------------------------------------- |
+| `in`     | `values`     | a string, and one of `values`.                                               |
+| `not_in` | `values`     | a string, and none of `values`.                                              |
+| `range`  | `min`, `max` | a finite number from `min` to `max`, both inclusive. `null` is an open side. |
+| `below`  | `value`      | a finite number less than `value`.                                           |
+
+Where the conditions come from: grant scopes, assignment scopes and agent grant scopes give `in`;
+the deny rules that apply to the subject give `not_in` (a resource escapes a deny rule through
+any one of its scope properties); grant and agent grant limits give `range`; an approval
+`threshold` gives `below`. Within one entry, the conditions on one property are merged: one `in`
+or `not_in`, or a `range` and a `below`. `values` lists are non-empty, sorted by code unit and
+without repeats, and properties are sorted by name. Treat a condition kind that you do not know
+as "this filter cannot be applied" and call `decide()` per resource.
+
+A condition can name a property that the catalogue does not declare as a scope, or an `in`
+condition can name a limit property: assignment scopes and agent grant scopes in the request are
+not checked against the catalogue. Such a condition still has its meaning above; on a column of the
+other type it matches no row.
+
+Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFilterConditions`
+(4,096) conditions over all entries, both also while the filter is built, and a work bound of
+500,000 units per call. A unit is charged for each role grant and agent grant entry that the call
+visits, also one that gives no entry, and for each permission compared in it; 16 units for each
+conjunction of conditions that it builds; one unit per condition and per value merged; one more for
+each 64 characters of a property name, a value or an internal entry key; and, once per scope
+condition, these units again for building it, and for a value list of `n` values twice these units
+times log2(`n`) for sorting it. The work bound covers
+everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
+are the steps that `decide()` also runs: validating the query, the checks that read no
+resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
+the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a multiple of the cost of `decide()`:
+`decide()` stops at the first grant that covers a resource and can cost far less on the same input.
+The cost tests of the repository run the most expensive inputs that we found, all valid for the
+validators, and require each to cost at most 20 times `decide()` on one covered resource plus 50 ms
+of CPU, measured in the same run. Entries that have exactly one `in` condition and differ only in
+its values are merged into one entry. So many role assignments that each scope one value of the same
+property give one entry under a grant whose scope is `all` or names only that property. A grant
+scope or an agent grant scope on another property gives each entry a second `in` condition, and such
+entries are not merged. Each deny rule that applies with `n` scope properties can multiply the
+number of entries by `n`. Over a bound, the result is `per_row`, also where the roles of the request
+hold so many grants that visiting them uses the work bound. Because the bounds hold while the filter
+is built, the result can be `per_row` where a later step would have dropped entries (for example
+entries that the agent grant contradicts), or where an entry without conditions would have given
+`all`.
+
+How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
 
 ## Size bounds
 

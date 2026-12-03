@@ -40,6 +40,8 @@ const notEvaluators = new Map([
   ["isCompiledPolicy", "type guard: one internal slot lookup, no walk over input"],
   ["permissionOf", "joins two strings of its argument; walks no policy or list"],
   ["maxActorDepth", "constant"],
+  ["maxFilterConditions", "constant"],
+  ["maxFilterMatches", "constant"],
   ["policySchemaVersion", "constant"],
   ["plainDataRuntime", "constant: name of the selected runtime path"],
   ["approvalReasonCodes", "constant table"],

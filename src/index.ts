@@ -80,3 +80,6 @@ export {
   reasonHints,
 } from "./reasons.js";
 export type { ApprovalReasonCode, ApprovalRejectionCode, ReasonCode } from "./reasons.js";
+
+export { maxFilterConditions, maxFilterMatches, scopeFilter } from "./filter.js";
+export type { FilterCondition, FilterPolicy, ScopeFilter, ScopeFilterQuery } from "./filter.js";

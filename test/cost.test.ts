@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJson,
   compilePolicy,
+  type CompiledPolicy,
   decide,
   decideActions,
   defineCatalog,
   PermitkitError,
+  scopeFilter,
 } from "../src/index.js";
 import { accessRequest, everywhere, human, role } from "../src/testing/index.js";
 import { policy } from "./fixtures.js";
@@ -321,4 +323,416 @@ describe("decideActions against one decide() per action", { timeout: 120_000 }, 
   function repeat(run: () => unknown): void {
     for (let index = 0; index < iterations; index += 1) run();
   }
+});
+
+/** A catalogue with one scope `p` and one limit `n`. */
+function limitCatalog() {
+  return defineCatalog({ t: { actions: ["read"], scopes: ["p"], limits: ["n"] } });
+}
+
+/** A fixed shuffle, so that every run sorts the same order. */
+function shuffled<T>(list: readonly T[]): T[] {
+  const copy = [...list];
+  let state = 7;
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    const j = Math.floor((state / 4_294_967_296) * (i + 1));
+    [copy[i], copy[j]] = [copy[j] as T, copy[i] as T];
+  }
+  return copy;
+}
+
+/** A query for one subject with the given role assignments and no agent grant. */
+function assigned(assignments: object[]): object {
+  return {
+    subject: { type: "human", id: "u", roles: assignments, act: null },
+    action: { name: "read" },
+    resource: { type: "t" },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  };
+}
+
+describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
+  /**
+   * The filter must cost about what decide() costs on the same query: at most 20 times decide()
+   * on one covered resource plus 50 ms of CPU. Both sides are measured in the same run, so that
+   * load on the machine changes both. Each case is an input that is legal for the validators and
+   * makes one step of scopeFilter() as expensive as it can be:
+   * - 256 role assignments and one agent grant entry with 990 properties: every step combines
+   *   entries with many conditions, so the bound on conditions must hold while the filter is
+   *   built, not only for the finished filter.
+   * - The same with one value of 4,096 characters per property, and with 5 properties of 1,000
+   *   such values: the work bound must count characters, not only values. V8 hashes a string of
+   *   more than 16,383 characters by its length only, so entry keys of one length compare in full.
+   * - 256 assignments that each scope two short values, under a grant scope of 12 values of 4,096
+   *   characters. All 256 entry keys share about 49,000 characters and have one length; the key
+   *   trie keeps the lookups short. The result is `any`, which the cases above never reach.
+   * - Roles with thousands of grants that apply but add no condition, and grants that list only
+   *   other permissions: every grant visit and every permission compared is charged.
+   * - 256 assignments of a role with 5,000 grants that each have a limit. A resource without
+   *   properties meets no limit, so a check of the whole query against such a resource would
+   *   visit every grant of every assignment; only checks that read no grant may run uncharged.
+   * - One assignment that scopes 1,000 values of 4,096 two-byte characters with a common prefix
+   *   of 4,086 characters, in random order, under 40 grants with limits. Each comparison reads
+   *   about 8 KB, so each list must be sorted once and charged per comparison, not once per entry.
+   *   With 300 such values, the sort fits in the work bound and the entries use the rest of it:
+   *   the most expensive list length that we found.
+   */
+  const ratio = 20;
+  const slackMs = 50;
+  const rounds = 3;
+  const catalog = defineCatalog({
+    t: { actions: ["read"], scopes: ["region", "dept"], limits: ["amount"] },
+  });
+  const compiled = compilePolicy(catalog, {
+    schema: 2,
+    version: "wide",
+    roles: {
+      r: {
+        grants: [
+          {
+            id: "g",
+            permissions: ["t:read"],
+            scope: { kind: "all" },
+            limits: { kind: "unlimited" },
+          },
+        ],
+      },
+    },
+    denies: [
+      { id: "d", permissions: ["t:read"], scope: { kind: "match", properties: { dept: ["x"] } } },
+    ],
+    approvalRules: [
+      {
+        id: "ap",
+        permissions: ["t:read"],
+        approvers: 1,
+        expiresInSeconds: 3600,
+        when: { kind: "threshold", properties: { amount: { gte: 100 } } },
+        eligibleApprovers: { kind: "permission" },
+        requireProof: false,
+      },
+    ],
+    separationOfDuties: {
+      requesterNeverApprovesSameType: false,
+      exclusiveRequestAndApproveRoles: false,
+    },
+  });
+  const roles = Array.from({ length: 256 }, (_, i) => ({
+    role: "r",
+    scope: { kind: "match", properties: { region: [`x${i}`], q: [`y${i}`] } },
+  }));
+
+  /** The query with one agent grant entry whose scope has the given properties. */
+  function queryWith(wide: Record<string, string[]>): object {
+    const grant = {
+      id: "g",
+      principalId: "u",
+      principalType: "human",
+      agentId: "ag",
+      entries: [
+        {
+          permissions: ["t:read"],
+          scope: { kind: "match", properties: wide },
+          limits: { kind: "unlimited" },
+        },
+      ],
+      notBefore: null,
+      expiresAt: "2027-01-01T00:00:00Z",
+      revokedAt: null,
+    };
+    return {
+      subject: {
+        type: "human",
+        id: "u",
+        roles,
+        act: { type: "agent", id: "ag", grant, act: null },
+      },
+      action: { name: "read" },
+      resource: { type: "t" },
+      context: { now: "2026-01-15T10:00:00.000Z" },
+    };
+  }
+
+  const manyProperties: Record<string, string[]> = {};
+  const longValues: Record<string, string[]> = {};
+  for (let i = 0; i < 990; i += 1) {
+    manyProperties[`p${i}`] = ["v"];
+    longValues[`p${i}`] = [String(i).padEnd(4096, "v")];
+  }
+  const longLists: Record<string, string[]> = {};
+  for (let i = 0; i < 5; i += 1) {
+    longLists[`p${i}`] = Array.from({ length: 1000 }, (_, j) => `${i}-${j}-`.padEnd(4096, "w"));
+  }
+
+  interface Case {
+    label: string;
+    policy: CompiledPolicy;
+    query: object;
+    kind: string;
+    /** The properties of the resource that decide() is timed on. */
+    resource: Record<string, string | number>;
+  }
+
+  const wideCases: Case[] = (
+    [
+      ["990 properties", manyProperties],
+      ["990 properties of 4,096 characters", longValues],
+      ["5 properties of 1,000 values of 4,096 characters", longLists],
+    ] as const
+  ).map(([label, wide]) => ({
+    label,
+    policy: compiled,
+    query: queryWith(wide),
+    kind: "per_row",
+    resource: { region: "x0" },
+  }));
+
+  const noSeparation = {
+    requesterNeverApprovesSameType: false,
+    exclusiveRequestAndApproveRoles: false,
+  };
+  const everywhereGrant = {
+    permissions: ["t:read"],
+    scope: { kind: "all" as const },
+    limits: { kind: "unlimited" as const },
+  };
+
+  /** Short entries under a grant scope with long values: only the key trie keeps this cheap. */
+  function trieCase(): Case {
+    const longScope = Array.from({ length: 12 }, (_, i) => String(i).padEnd(4096, "L"));
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read"], scopes: ["p", "q", "r"] } }),
+      {
+        schema: 2,
+        version: "trie",
+        roles: {
+          r: {
+            grants: [
+              {
+                ...everywhereGrant,
+                id: "g",
+                scope: { kind: "match", properties: { p: longScope } },
+              },
+            ],
+          },
+        },
+        denies: [],
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    const assignments = Array.from({ length: 256 }, (_, i) => ({
+      role: "r",
+      scope: {
+        kind: "match",
+        properties: {
+          q: [`x${String(i).padStart(3, "0")}`],
+          r: [`y${String(i).padStart(3, "0")}`],
+        },
+      },
+    }));
+    return {
+      label: "256 entries that share 49,000 characters of key",
+      policy: built,
+      query: assigned(assignments),
+      kind: "any",
+      resource: { p: longScope[0] ?? "", q: "x000", r: "y000" },
+    };
+  }
+
+  /**
+   * Roles with many grants. With `otherActions` 0, every grant lists the queried permission and
+   * adds no condition. Otherwise the first grant of each role covers the query and the others
+   * list `otherActions` other permissions.
+   */
+  function grantScanCase(
+    label: string,
+    roleCount: number,
+    grantCount: number,
+    otherActions: number,
+  ): Case {
+    const actions = ["read", ...Array.from({ length: otherActions }, (_, i) => `a${i}`)];
+    const others = actions.slice(1).map((action) => `t:${action}`);
+    const grantsOf = (index: number) =>
+      Array.from({ length: grantCount }, (_, i) => ({
+        ...everywhereGrant,
+        id: `g${index}-${i}`,
+        permissions: i === 0 || others.length === 0 ? ["t:read"] : others,
+      }));
+    const byName = Object.fromEntries(
+      Array.from({ length: roleCount }, (_, index) => [`r${index}`, { grants: grantsOf(index) }]),
+    );
+    const built = compilePolicy(defineCatalog({ t: { actions, scopes: ["region"] } }), {
+      schema: 2,
+      version: "scan",
+      roles: byName,
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const assignments = Array.from({ length: 256 }, (_, i) => ({
+      role: `r${i % roleCount}`,
+      scope: { kind: "all" },
+    }));
+    return {
+      label,
+      policy: built,
+      query: assigned(assignments),
+      kind: "per_row",
+      resource: { region: "x" },
+    };
+  }
+
+  /** A role whose grants each give one entry with a limit on `n` from its own minimum. */
+  function limitedGrants(count: number, minimumOf: (index: number) => number): object {
+    return {
+      grants: Array.from({ length: count }, (_, i) => ({
+        ...everywhereGrant,
+        id: `g${i}`,
+        limits: { kind: "range", properties: { n: { min: minimumOf(i), max: null } } },
+      })),
+    };
+  }
+
+  function limitFirstCase(): Case {
+    const built = compilePolicy(limitCatalog(), {
+      schema: 2,
+      version: "limits",
+      roles: { r: limitedGrants(5000, () => 0) },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const assignments = Array.from({ length: 256 }, () => ({ role: "r", scope: { kind: "all" } }));
+    return {
+      label: "256 assignments of 5,000 grants with a limit",
+      policy: built,
+      query: assigned(assignments),
+      kind: "per_row",
+      resource: { n: 5 },
+    };
+  }
+
+  function sharedPrefixCase(count: number, kind: string): Case {
+    const prefix = "\u4e00".repeat(4086);
+    const values = shuffled(
+      Array.from({ length: count }, (_, i) => `${prefix}${String(i).padStart(10, "0")}`),
+    );
+    const built = compilePolicy(limitCatalog(), {
+      schema: 2,
+      version: "sort",
+      roles: { r: limitedGrants(40, (i) => i) },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    return {
+      label: `${count.toLocaleString("en")} two-byte values of 4,096 characters with a common prefix`,
+      policy: built,
+      query: assigned([{ role: "r", scope: { kind: "match", properties: { p: values } } }]),
+      kind,
+      resource: { p: values[0] ?? "", n: 1000 },
+    };
+  }
+
+  /**
+   * Deny rules that apply to the subject, each with many one-value properties. Their escapes are
+   * built before the grants are read, and a list of one value needs no sort. The deterministic
+   * test "charges the escapes of deny rules to the work bound" enforces that each condition is
+   * charged for its own build. The two 240-rule cases only guard CPU time. With a grant the
+   * filter needs one entry per escape and is `per_row`; without one it is `none`.
+   */
+  function denyManyCase(withGrant: boolean): Case {
+    const names = Array.from({ length: 990 }, (_, i) => `d${i}`);
+    const scope = {
+      kind: "match" as const,
+      properties: Object.fromEntries(names.map((n) => [n, ["z"]])),
+    };
+    const built = compilePolicy(defineCatalog({ t: { actions: ["read"], scopes: names } }), {
+      schema: 2,
+      version: "deny-many",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g" }] }, s: { grants: [] } },
+      denies: Array.from({ length: 240 }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        scope,
+      })),
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    return {
+      label: `240 deny rules of 990 one-value properties, ${withGrant ? "with" : "without"} a grant`,
+      policy: built,
+      query: assigned([{ role: withGrant ? "r" : "s", scope: { kind: "all" } }]),
+      kind: withGrant ? "per_row" : "none",
+      resource: { d0: "a" },
+    };
+  }
+
+  const cases: Case[] = [
+    ...wideCases,
+    denyManyCase(true),
+    denyManyCase(false),
+    trieCase(),
+    grantScanCase("4 roles of 5,000 grants without conditions", 4, 5000, 0),
+    grantScanCase("1,700 grants that list 135 other permissions", 1, 1700, 135),
+    limitFirstCase(),
+    sharedPrefixCase(1000, "per_row"),
+    sharedPrefixCase(300, "per_row"),
+  ];
+
+  it("charges the escapes of deny rules to the work bound", () => {
+    const names = Array.from({ length: 990 }, (_, i) => `d${i}`);
+    const properties = Object.fromEntries(names.map((n) => [n, ["z"]]));
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read", "edit"], scopes: names } }),
+      {
+        schema: 2,
+        version: "deny-charge",
+        roles: {
+          s: {
+            grants: Array.from({ length: 3000 }, (_, i) => ({
+              ...everywhereGrant,
+              id: `g${i}`,
+              permissions: ["t:edit"],
+            })),
+          },
+        },
+        denies: Array.from({ length: 150 }, (_, i) => ({
+          id: `d${i}`,
+          permissions: ["t:read"],
+          scope: { kind: "match" as const, properties },
+        })),
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    const withAssignments = (count: number) =>
+      scopeFilter(
+        built,
+        assigned(Array.from({ length: count }, () => ({ role: "s", scope: { kind: "all" } }))),
+      );
+    // Each assignment visits 3,000 grants (6,000 units) and the escapes add about 297,000 once.
+    // The filter turns per_row at 34 assignments, so 12 and 60 are 2.8x below and 1.8x above it.
+    expect(withAssignments(12)).toMatchObject({ kind: "none", reason: null });
+    // 60 assignments are over the bound of 500,000 with the escapes.
+    expect(withAssignments(60)).toMatchObject({ kind: "per_row", reason: "too_complex" });
+  });
+
+  it.each(cases)("costs about what decide() costs: $label", (item) => {
+    const { policy: compiledPolicy, query, kind, resource, label } = item;
+    const request = { ...query, resource: { type: "t", id: "r1", properties: resource } };
+    expect(scopeFilter(compiledPolicy, query).kind).toBe(kind);
+    let decideMs = Infinity;
+    let filterMs = Infinity;
+    for (let round = 0; round < rounds; round += 1) {
+      decideMs = Math.min(decideMs, timed(() => decide(compiledPolicy, request)).ms);
+      filterMs = Math.min(filterMs, timed(() => scopeFilter(compiledPolicy, query)).ms);
+    }
+    expect(
+      filterMs,
+      `${label}: scopeFilter ${filterMs.toFixed(1)} ms, decide ${decideMs.toFixed(1)} ms of CPU`,
+    ).toBeLessThanOrEqual(ratio * decideMs + slackMs);
+  });
 });

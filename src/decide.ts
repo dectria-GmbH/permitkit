@@ -351,11 +351,42 @@ function run(
     if (trace !== undefined) append(trace, step);
   };
 
-  const parsed = parseRequest(input);
+  const first = checkBeforeResource(internal, policy, parseRequest(input), record, withDigest);
+  requestDigestValue = first.requestDigest;
+  if (!first.ok) return decisionOf(first.verdict);
+  return decisionOf(resourceDecision(first.evaluation, first.permission, record));
+}
+
+/** The result of the checks that decide() runs before it reads a resource property. */
+export type BeforeResource =
+  | { readonly ok: false; readonly verdict: Verdict; readonly requestDigest: string | null }
+  | {
+      readonly ok: true;
+      readonly request: AccessRequest;
+      readonly evaluation: Evaluation;
+      readonly permission: string;
+      readonly requestDigest: string | null;
+    };
+
+/**
+ * The checks of decide() that read no resource property: the validation result, the pinned
+ * policy, the catalogue and the agent grant chain. A failed check gives its deny, which holds for
+ * every resource of the type. decide() runs these checks through this function, and scopeFilter()
+ * runs them through it too, so the two cannot differ. Not part of the public API.
+ * The request digest is computed only if withDigest is true; otherwise requestDigest is null.
+ * scopeFilter() needs no digest, and decide() skips it for the opt-out.
+ */
+export function checkBeforeResource(
+  internal: PolicyInternals,
+  policy: CompiledPolicy,
+  parsed: ParsedRequest,
+  record: (step: TraceStep) => void,
+  withDigest: boolean,
+): BeforeResource {
   record({ step: "validate", ok: parsed.ok, issues: parsed.ok ? [] : parsed.issues });
-  if (!parsed.ok) return decisionOf(denial("invalid_request"));
+  if (!parsed.ok) return { ok: false, verdict: denial("invalid_request"), requestDigest: null };
   const request = parsed.request;
-  if (withDigest) requestDigestValue = digestOfRequest(policy, request);
+  const requestDigestValue = withDigest ? digestOfRequest(policy, request) : null;
   const evaluation = evaluationOf(internal, policy, request);
 
   record({
@@ -364,8 +395,17 @@ function run(
     pinned: evaluation.pinned,
     loaded: policy.version,
   });
-  if (!evaluation.versionOk) return decisionOf(denial("policy_version_mismatch"));
-  return decisionOf(permissionDecision(evaluation, permissionOf(request), record));
+  if (!evaluation.versionOk) {
+    return {
+      ok: false,
+      verdict: denial("policy_version_mismatch"),
+      requestDigest: requestDigestValue,
+    };
+  }
+  const permission = permissionOf(request);
+  const failed = permissionChecks(evaluation, permission, record);
+  if (failed !== null) return { ok: false, verdict: failed, requestDigest: requestDigestValue };
+  return { ok: true, request, evaluation, permission, requestDigest: requestDigestValue };
 }
 
 /**
@@ -452,13 +492,26 @@ export function permissionDecision(
   permission: string,
   record: (step: TraceStep) => void,
 ): Verdict {
-  const { internal, policy, request } = evaluation;
+  return (
+    permissionChecks(evaluation, permission, record) ??
+    resourceDecision(evaluation, permission, record)
+  );
+}
 
-  const known = policy.catalog.isPermission(permission);
+/**
+ * The checks of one permission that read no resource property: the catalogue and the agent grant
+ * chain. Null if both hold.
+ */
+function permissionChecks(
+  evaluation: Evaluation,
+  permission: string,
+  record: (step: TraceStep) => void,
+): Verdict | null {
+  const known = evaluation.policy.catalog.isPermission(permission);
   record({ step: "permission", ok: known, permission });
   if (!known) return denial("unknown_permission");
 
-  const actor = request.subject.act;
+  const actor = evaluation.request.subject.act;
   if (actor !== null) {
     const reasons = agentReasonsOf(evaluation, actor);
     record({
@@ -470,7 +523,20 @@ export function permissionDecision(
     if (reasons.current !== null) return denial(reasons.current);
     if (reasons.prior !== null) return denial(reasons.prior);
   }
+  return null;
+}
 
+/**
+ * Decides one permission from the deny rules on, after permissionChecks() held for it. These
+ * checks read the resource properties.
+ */
+function resourceDecision(
+  evaluation: Evaluation,
+  permission: string,
+  record: (step: TraceStep) => void,
+): Verdict {
+  const { internal, request } = evaluation;
+  const actor = request.subject.act;
   const properties = request.resource.properties;
   evaluation.heldRoles ??= heldRolesOf(request.subject);
   const heldRoles = evaluation.heldRoles;

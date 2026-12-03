@@ -7,7 +7,7 @@
  * copy captured at load (see intrinsics.ts), and lists are read by index.
  */
 
-import { contains, freeze, hasOwn, isFiniteNumber, objectKeys } from "../intrinsics.js";
+import { append, contains, freeze, hasOwn, isFiniteNumber, objectKeys } from "../intrinsics.js";
 import type { Scalar } from "../request.js";
 
 export type Properties = Readonly<Record<string, Scalar>> | undefined;
@@ -178,4 +178,127 @@ export function ownKind(value: { readonly kind: string }): unknown {
   }
   const kind: unknown = (value as { readonly kind: unknown }).kind;
   return kind;
+}
+
+/**
+ * One condition of a scope filter on one resource property. Each kind includes a type test, so a
+ * missing property, `null` or a value of the other type never meets it:
+ * - `in`: the property is a string and one of `values`.
+ * - `not_in`: the property is a string and none of `values`.
+ * - `range`: the property is a finite number from `min` to `max`, both inclusive. `null` is an
+ *   open side; at least one side is a number.
+ * - `below`: the property is a finite number less than `value`.
+ */
+export type FilterCondition =
+  | { readonly property: string; readonly kind: "in"; readonly values: readonly string[] }
+  | { readonly property: string; readonly kind: "not_in"; readonly values: readonly string[] }
+  | {
+      readonly property: string;
+      readonly kind: "range";
+      readonly min: number | null;
+      readonly max: number | null;
+    }
+  | { readonly property: string; readonly kind: "below"; readonly value: number };
+
+// The four functions below translate a scope, a limit or a condition into filter conditions.
+// Each one mirrors one of the functions above, branch for branch: a change to scopeCovers,
+// scopeTouches, limitsHold or whenApplies needs the same change here. A shape that the
+// validators refuse gets the answer of the function it mirrors, or an error where no filter
+// condition can state that answer; scopeFilter() turns an error into a deny.
+
+/**
+ * Conditions that all hold exactly where scopeCovers(scope, properties) is ok, or null where it
+ * covers no resource.
+ */
+export function coverConditions(scope: ScopeLike): FilterCondition[] | null {
+  const kind = ownKind(scope);
+  if (kind === "all") return [];
+  if (kind !== "match" || scope.kind !== "match") return null;
+  const listed = scope.properties;
+  const names = objectKeys(listed);
+  if (names.length === 0) return null;
+  const conditions: FilterCondition[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name === undefined) return null;
+    const allowed = listed[name] ?? [];
+    // No string is in an empty list.
+    if (allowed.length === 0) return null;
+    append(conditions, { property: name, kind: "in", values: allowed });
+  }
+  return conditions;
+}
+
+/**
+ * The ways out of a deny scope: a resource escapes the scope exactly where one of these
+ * conditions holds, that is where scopeTouches(scope, properties) is false. Null if no resource
+ * escapes it.
+ */
+export function escapeConditions(scope: ScopeLike): FilterCondition[] | null {
+  if (ownKind(scope) !== "match" || scope.kind !== "match") return null;
+  const listed = scope.properties;
+  const names = objectKeys(listed);
+  const conditions: FilterCondition[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name === undefined) return null;
+    const allowed = listed[name] ?? [];
+    // Every string is outside an empty list; no filter condition says "is a string".
+    if (allowed.length === 0) throw new Error("A deny scope has an empty value list.");
+    append(conditions, { property: name, kind: "not_in", values: allowed });
+  }
+  return conditions.length === 0 ? null : conditions;
+}
+
+/**
+ * Conditions that all hold exactly where limitsHold(limits, properties) is ok, or null where the
+ * limits hold for no resource.
+ */
+export function limitConditions(limits: LimitsLike): FilterCondition[] | null {
+  const kind = ownKind(limits);
+  if (kind === "unlimited") return [];
+  if (kind !== "range" || limits.kind !== "range") return null;
+  const listed = limits.properties;
+  const names = objectKeys(listed);
+  if (names.length === 0) return null;
+  const conditions: FilterCondition[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name === undefined) return null;
+    const limit = listed[name];
+    if (limit === undefined) return null;
+    const min = boundOf(limit.min);
+    const max = boundOf(limit.max);
+    if (min === undefined || max === undefined || (min === null && max === null)) return null;
+    append(conditions, { property: name, kind: "range", min, max });
+  }
+  return conditions;
+}
+
+/**
+ * Conditions that all hold exactly where whenApplies(when, properties) is false, or null where
+ * the condition applies to every resource. A `gte` that is not a finite number gives null, so
+ * a broken threshold exempts nothing.
+ */
+export function exemptConditions(when: WhenLike): FilterCondition[] | null {
+  if (ownKind(when) !== "threshold" || when.kind !== "threshold") return null;
+  const listed = when.properties;
+  const names = objectKeys(listed);
+  if (names.length === 0) return null;
+  const conditions: FilterCondition[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name === undefined) return null;
+    const condition = listed[name];
+    if (condition === undefined) return null;
+    const gte: unknown = condition.gte;
+    if (typeof gte !== "number" || !isFiniteNumber(gte)) return null;
+    append(conditions, { property: name, kind: "below", value: gte });
+  }
+  return conditions;
+}
+
+/** A range bound as limitsHold reads it: a number or null, otherwise undefined. */
+function boundOf(value: unknown): number | null | undefined {
+  return value === null || typeof value === "number" ? value : undefined;
 }

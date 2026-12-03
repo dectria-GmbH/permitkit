@@ -1,0 +1,754 @@
+/**
+ * Scope filters: which resources of one type a subject may act on, as data that an application
+ * can turn into a query condition. For every resource whose request is valid, a filter admits
+ * exactly the resources for which decide() gives `allow`. Where the filter would get too large,
+ * the result says so, and the application calls decide() per resource instead.
+ */
+
+import { compareText } from "./canonical.js";
+import { checkBeforeResource, denyRuleMatches, parseRequest } from "./decide.js";
+import {
+  coverConditions,
+  escapeConditions,
+  exemptConditions,
+  limitConditions,
+  type FilterCondition,
+} from "./engine/conditions.js";
+import { PermitkitError } from "./errors.js";
+import {
+  append,
+  contains,
+  freeze,
+  hasOwn,
+  isFiniteNumber,
+  mapGet,
+  mapSet,
+  newMap,
+  newSet,
+  setAdd,
+  setHas,
+  sliceText,
+  sorted,
+} from "./intrinsics.js";
+import { internalsOf, type CompiledPolicy, type PolicyInternals } from "./policy.js";
+import type { ReasonCode } from "./reasons.js";
+import type { AccessRequest } from "./request.js";
+
+export type { FilterCondition } from "./engine/conditions.js";
+
+/**
+ * The input of scopeFilter(): an access request without a resource instance. `resource` names
+ * only the type; `id` and `properties` are refused.
+ */
+export type ScopeFilterQuery = {
+  subject: AccessRequest["subject"];
+  action: AccessRequest["action"];
+  resource: { type: string };
+  context: AccessRequest["context"];
+};
+
+/** The policy that produced a filter, as in a decision. */
+export interface FilterPolicy {
+  readonly version: string;
+  readonly digest: string;
+}
+
+/**
+ * Which resources of the queried type the subject may act on. For every resource whose request
+ * is valid (its properties within the request bounds; decide() refuses any other resource), every
+ * kind except `per_row` admits exactly the resources for which decide() gives `allow`:
+ * - `all`: every resource.
+ * - `any`: a resource that meets every condition of at least one entry of `matches`.
+ * - `none`: no resource. `reason` is `invalid_request` if the query was refused or scopeFilter()
+ *   failed inside; otherwise the reason code that decide() gives for every resource, or null if
+ *   the reasons differ or scopeFilter() did not work out one reason.
+ * - `per_row`: no filter, because it would exceed a bound. Call decide() for each resource.
+ */
+export type ScopeFilter =
+  | { readonly kind: "all"; readonly policy: FilterPolicy }
+  | {
+      readonly kind: "any";
+      readonly matches: readonly (readonly FilterCondition[])[];
+      readonly policy: FilterPolicy;
+    }
+  | { readonly kind: "none"; readonly reason: ReasonCode | null; readonly policy: FilterPolicy }
+  | { readonly kind: "per_row"; readonly reason: "too_complex"; readonly policy: FilterPolicy };
+
+/** Most entries in `matches`, also while the filter is built. */
+export const maxFilterMatches = 256;
+/** Most conditions over all entries of `matches`, also while the filter is built. */
+export const maxFilterConditions = 4096;
+/** Most pairs that one step of the build combines, before entries are merged. */
+const maxPairs = 65_536;
+/**
+ * Most work units that one call spends, summed over every step: one per grant or agent grant entry
+ * visited and one per permission compared, conjunctionWork per conjunction, one per condition and
+ * per value, one more per 64 characters of a property name, a value or an entry key, and
+ * (1 + 2 log2(n)) times the units of a scope condition on a list of n values to build and sort it
+ * once. The steps that decide() also runs on every call are not charged: the checks before the
+ * deny rules, the deny rule pass and the separation of duties check.
+ */
+const maxWork = 500_000;
+
+/** The work a call may still do. Each call has its own. */
+interface Work {
+  left: number;
+}
+
+/** Thrown when the work bound is used up; scopeFilter() turns it into `per_row`. */
+const overBudget: object = freeze({});
+
+/** Charges work, and stops the build when the bound is used up. */
+function charge(work: Work, amount: number): void {
+  work.left -= amount;
+  if (work.left < 0) throw overBudget;
+}
+
+/**
+ * The work units of one string: one, and one more for each full 64 characters. Comparing,
+ * hashing and copying a string cost time in proportion to its length.
+ */
+function textWork(text: string): number {
+  return 1 + (text.length >>> 6);
+}
+
+/**
+ * The work units of one conjunction before its conditions: it builds the merge state, sorts the
+ * names and keys the term, also if the term has no conditions. Sized so that a grant that gives
+ * no entry costs about as much CPU per unit as the other steps.
+ */
+const conjunctionWork = 16;
+
+/** The work units of one condition: its property name and each of its values. */
+function conditionWork(condition: FilterCondition): number {
+  let amount = textWork(condition.property);
+  if (condition.kind === "in" || condition.kind === "not_in") {
+    for (let item = 0; item < condition.values.length; item += 1) {
+      amount += textWork(condition.values[item] ?? "");
+    }
+  }
+  return amount;
+}
+
+/**
+ * Works out which resources of the queried type the subject may act on, as a filter. Reads the
+ * query once, through the same size guard and validator as decide(). Never throws for a bad
+ * query: an invalid query gives `none` with reason `invalid_request`, and so does any internal
+ * failure. Throws PermitkitError `policy_unknown` if the policy did not come from compilePolicy().
+ */
+export function scopeFilter(policy: CompiledPolicy, query: unknown): ScopeFilter {
+  const internal = internalsOf(policy);
+  if (internal === undefined) {
+    throw new PermitkitError(
+      "policy_unknown",
+      "scopeFilter() needs a policy from compilePolicy().",
+    );
+  }
+  try {
+    return build(policy, internal, query);
+  } catch (error) {
+    const ref = freeze({ version: policy.version, digest: policy.digest });
+    // An identity comparison only: no property of the error is read (see guarded() in decide.ts).
+    if (error === overBudget) return freeze({ kind: "per_row", reason: tooComplex, policy: ref });
+    // Every other error gives no access.
+    return freeze({ kind: "none", reason: "invalid_request", policy: ref });
+  }
+}
+
+const tooComplex = "too_complex";
+
+/** scopeFilter() keeps no trace. */
+function ignoreStep(): void {}
+
+function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown): ScopeFilter {
+  const ref: FilterPolicy = freeze({ version: policy.version, digest: policy.digest });
+  const none = (reason: ReasonCode | null): ScopeFilter =>
+    freeze({ kind: "none", reason, policy: ref });
+  const perRow = (): ScopeFilter => freeze({ kind: "per_row", reason: tooComplex, policy: ref });
+  const work: Work = { left: maxWork };
+
+  const parsed = parseRequest(query);
+  if (!parsed.ok) return none("invalid_request");
+  if (hasOwn(parsed.request.resource, "id") || hasOwn(parsed.request.resource, "properties")) {
+    return none("invalid_request");
+  }
+  // The checks of decide() before deny rules read no resource property, so their reason holds
+  // for every resource of the type. They read only the request and visit no grant or deny rule.
+  // A filter has no request digest, so it is not computed.
+  const first = checkBeforeResource(internal, policy, parsed, ignoreStep, false);
+  if (!first.ok) return none(first.verdict.reason);
+  const request = first.request;
+
+  const permission = first.permission;
+  const subject = request.subject;
+  // A grant repeats in every assignment of its role; its conditions are worked out once.
+  const grantParts: Map<object, GrantParts> = newMap();
+  // True while every resource reaches the next check of decide(): no check so far depended on a
+  // resource property. Only then is a reason for `none` the reason of every resource.
+  let uniform = true;
+
+  // Deny rules. The subject part is resource-independent: with no properties, the scope part of
+  // denyRuleMatches holds for every scope.
+  const escapes: FilterCondition[][] = [];
+  for (let index = 0; index < internal.denies.length; index += 1) {
+    const rule = internal.denies[index];
+    if (rule === undefined) throw new Error("A deny rule could not be read.");
+    if (!denyRuleMatches(rule, subject, permission, undefined)) continue;
+    const escape = presorted(work, escapeConditions(rule.scope));
+    if (escape === null) return none("denied_by_rule");
+    append(escapes, escape);
+    uniform = false;
+  }
+
+  // Grants of the principal: one entry per assignment and grant that includes the permission.
+  let terms = termSet(work);
+  let granted = false;
+  for (let index = 0; index < subject.roles.length; index += 1) {
+    const assignment = subject.roles[index];
+    if (assignment === undefined) continue;
+    const role = internal.roles.get(assignment.role);
+    if (role === undefined) continue;
+    // Worked out at the first grant that includes the permission.
+    let scope: FilterCondition[] | null | undefined;
+    for (let grantIndex = 0; grantIndex < role.grants.length; grantIndex += 1) {
+      const grant = role.grants[grantIndex];
+      if (grant === undefined) continue;
+      // One unit for the visit and one for each permission compared, also if the grant does not
+      // apply: a role can hold thousands of grants that never produce an entry.
+      charge(work, 1 + grant.permissions.length);
+      if (!contains(grant.permissions, permission)) continue;
+      granted = true;
+      if (scope === undefined) scope = presorted(work, coverConditions(assignment.scope));
+      let parts = mapGet(grantParts, grant);
+      if (parts === undefined) {
+        parts = {
+          scope: presorted(work, coverConditions(grant.scope)),
+          limits: limitConditions(grant.limits),
+        };
+        mapSet(grantParts, grant, parts);
+      }
+      const term = conjunction(work, [scope, parts.scope, parts.limits]);
+      if (term !== null && !add(terms, term)) return perRow();
+    }
+  }
+  if (!granted) return none(uniform ? "no_grant" : null);
+  if (terms.list.length === 0) return none(null);
+  uniform = uniform && hasEmpty(terms);
+
+  // The agent grant narrows the principal's grants.
+  const actor = subject.act;
+  if (actor !== null) {
+    const agentGrant = actor.grant;
+    // decide() refused a missing grant above (agent_grant_missing).
+    if (agentGrant === null) throw new Error("The agent grant could not be read.");
+    const entries = termSet(work);
+    for (let index = 0; index < agentGrant.entries.length; index += 1) {
+      const entry = agentGrant.entries[index];
+      if (entry === undefined) continue;
+      charge(work, 1 + entry.permissions.length);
+      if (!contains(entry.permissions, permission)) continue;
+      const term = conjunction(work, [
+        presorted(work, coverConditions(entry.scope)),
+        limitConditions(entry.limits),
+      ]);
+      if (term !== null && !add(entries, term)) return perRow();
+    }
+    if (entries.list.length === 0) return none(uniform ? "agent_grant_insufficient" : null);
+    uniform = uniform && hasEmpty(entries);
+    const narrowed = product(terms, entries.list);
+    if (narrowed === tooComplex) return perRow();
+    terms = narrowed;
+  }
+
+  // Separation of duties: resource-independent, checked after the grants as in decide().
+  const approvalRule = internal.approvalRules.get(permission);
+  if (internal.separationOfDuties.exclusiveRequestAndApproveRoles && approvalRule !== undefined) {
+    const approverRoles =
+      approvalRule.eligibleApprovers.kind === "roles" ? approvalRule.eligibleApprovers.roles : [];
+    const held = newSet<string>();
+    for (let index = 0; index < subject.roles.length; index += 1) {
+      const assignment = subject.roles[index];
+      if (assignment !== undefined) setAdd(held, assignment.role);
+    }
+    for (let index = 0; index < approverRoles.length; index += 1) {
+      const name = approverRoles[index];
+      if (name !== undefined && setHas(held, name)) {
+        return none(uniform ? "sod_role_conflict" : null);
+      }
+    }
+  }
+
+  // An approval rule that applies turns `allow` into `approval_required`.
+  if (approvalRule !== undefined) {
+    const exempt = exemptConditions(approvalRule.when);
+    if (exempt === null) return none(uniform ? "approval_required" : null);
+    const exempted = product(terms, [exempt]);
+    if (exempted === tooComplex) return perRow();
+    terms = exempted;
+  }
+
+  // Each matching deny rule: the resource must escape its scope through one of its properties.
+  for (let index = 0; index < escapes.length; index += 1) {
+    const escape = escapes[index];
+    if (escape === undefined) throw new Error("A deny rule could not be read.");
+    const ways: FilterCondition[][] = [];
+    for (let item = 0; item < escape.length; item += 1) {
+      const condition = escape[item];
+      if (condition === undefined) throw new Error("A deny rule could not be read.");
+      append(ways, [condition]);
+    }
+    const escaped = product(terms, ways);
+    if (escaped === tooComplex) return perRow();
+    terms = escaped;
+  }
+
+  const list = terms.list;
+  if (list.length === 0) return none(null);
+  let count = 0;
+  const matches: (readonly FilterCondition[])[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const term = list[index];
+    if (term === undefined) throw new Error("A filter entry could not be read.");
+    if (term.length === 0) return freeze({ kind: "all", policy: ref });
+    count += term.length;
+    append(matches, freezeTerm(term));
+  }
+  if (count > maxFilterConditions) return perRow();
+  return freeze({ kind: "any", matches: freeze(matches), policy: ref });
+}
+
+/** The conditions of the scope and of the limits of one role grant. */
+interface GrantParts {
+  readonly scope: FilterCondition[] | null;
+  readonly limits: FilterCondition[] | null;
+}
+
+/**
+ * The conditions with the values of each `in` and `not_in` condition sorted. Every condition is
+ * charged once for building it, also a list of one value, and a list is charged for the
+ * comparisons of its sort: about n log2 n of them, each of which reads two values up to twice
+ * (compareText tests `<` and then `>`). Every later conjunction gets the lists sorted, and the
+ * sorts in canonical() and add() pass sorted runs with about one comparison per value.
+ */
+function presorted(work: Work, conditions: FilterCondition[] | null): FilterCondition[] | null {
+  if (conditions === null) return null;
+  const result: FilterCondition[] = [];
+  for (let index = 0; index < conditions.length; index += 1) {
+    const condition = conditions[index];
+    if (condition === undefined) throw new Error("A condition could not be read.");
+    if (condition.kind !== "in" && condition.kind !== "not_in") {
+      charge(work, conditionWork(condition));
+      append(result, condition);
+      continue;
+    }
+    charge(work, conditionWork(condition) * (1 + 2 * log2Ceiling(condition.values.length)));
+    if (condition.values.length < 2) {
+      append(result, condition);
+      continue;
+    }
+    const values = sorted(condition.values, compareText);
+    append(result, { property: condition.property, kind: condition.kind, values });
+  }
+  return result;
+}
+
+/**
+ * The values sorted by code unit. Every list that reaches a conjunction is sorted, so a merged
+ * list is often in order already: one `<` per pair finds that, where the sort would compare each
+ * pair with compareText, which can read both values twice.
+ */
+function inOrder(values: string[]): string[] {
+  for (let index = 1; index < values.length; index += 1) {
+    const previous = values[index - 1];
+    const value = values[index];
+    if (previous === undefined || value === undefined || !(previous < value)) {
+      return sorted(values, compareText);
+    }
+  }
+  return values;
+}
+
+/** The smallest whole k with 2 ** k >= count: 0 for a list of zero or one item. */
+function log2Ceiling(count: number): number {
+  let steps = 0;
+  for (let size = 1; size < count; size *= 2) steps += 1;
+  return steps;
+}
+
+/** The conjunction of condition lists in canonical form; null if one of them is null. */
+function conjunction(
+  work: Work,
+  parts: readonly (readonly FilterCondition[] | null)[],
+): FilterCondition[] | null {
+  charge(work, conjunctionWork);
+  const all: FilterCondition[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    if (part === undefined || part === null) return null;
+    for (let item = 0; item < part.length; item += 1) {
+      const condition = part[item];
+      if (condition === undefined) throw new Error("A condition could not be read.");
+      charge(work, conditionWork(condition));
+      append(all, condition);
+    }
+  }
+  return canonical(all);
+}
+
+/** What one property must meet, merged from every condition on it. */
+interface PropertyState {
+  text: boolean;
+  number: boolean;
+  /** The `in` or `not_in` conditions on this property, in input order. */
+  strings: FilterCondition[];
+  /** Allowed strings, or null for any string. */
+  allowed: Set<string> | null;
+  excluded: Set<string>;
+  min: number | null;
+  max: number | null;
+  below: number | null;
+}
+
+/**
+ * The conjunction of the conditions, merged per property and sorted: per property one string
+ * condition (`in` or `not_in`), or `range` and `below`. Null if no value can meet them all, for
+ * example a string condition and a number condition on one property, or disjoint lists.
+ */
+function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | null {
+  const states = newMap<string, PropertyState>();
+  const names: string[] = [];
+  for (let index = 0; index < conditions.length; index += 1) {
+    const condition = conditions[index];
+    if (condition === undefined) throw new Error("A condition could not be read.");
+    let state = mapGet(states, condition.property);
+    if (state === undefined) {
+      state = {
+        text: false,
+        number: false,
+        strings: [],
+        allowed: null,
+        excluded: newSet<string>(),
+        min: null,
+        max: null,
+        below: null,
+      };
+      mapSet(states, condition.property, state);
+      append(names, condition.property);
+    }
+    if (condition.kind === "in") {
+      state.text = true;
+      append(state.strings, condition);
+      const next = newSet<string>();
+      for (let item = 0; item < condition.values.length; item += 1) {
+        const value = condition.values[item];
+        if (value === undefined) throw new Error("A condition could not be read.");
+        if (state.allowed === null || setHas(state.allowed, value)) setAdd(next, value);
+      }
+      state.allowed = next;
+    } else if (condition.kind === "not_in") {
+      state.text = true;
+      append(state.strings, condition);
+      for (let item = 0; item < condition.values.length; item += 1) {
+        const value = condition.values[item];
+        if (value === undefined) throw new Error("A condition could not be read.");
+        setAdd(state.excluded, value);
+      }
+    } else if (condition.kind === "range") {
+      // A bound that is not a finite number would drop out of the comparisons below.
+      if (!finiteOrNull(condition.min) || !finiteOrNull(condition.max)) {
+        throw new Error("A range bound is not a finite number.");
+      }
+      state.number = true;
+      if (condition.min !== null && (state.min === null || condition.min > state.min)) {
+        state.min = condition.min;
+      }
+      if (condition.max !== null && (state.max === null || condition.max < state.max)) {
+        state.max = condition.max;
+      }
+    } else if (condition.kind === "below") {
+      if (!finiteOrNull(condition.value) || condition.value === null) {
+        throw new Error("A threshold is not a finite number.");
+      }
+      state.number = true;
+      if (state.below === null || condition.value < state.below) state.below = condition.value;
+    } else {
+      throw new Error("A condition has an unknown kind.");
+    }
+  }
+
+  const result: FilterCondition[] = [];
+  const order = sorted(names, compareText);
+  for (let index = 0; index < order.length; index += 1) {
+    const property = order[index];
+    const state = property === undefined ? undefined : mapGet(states, property);
+    if (property === undefined || state === undefined) {
+      throw new Error("A condition could not be read.");
+    }
+    if (state.text && state.number) return null;
+    if (state.text) {
+      if (state.allowed !== null) {
+        const values: string[] = [];
+        // A Set keeps insertion order; read it through the conditions of the property instead
+        // of an iterator, which a replaced Set.prototype method could answer.
+        collect(state, values);
+        if (values.length === 0) return null;
+        append(result, { property, kind: "in", values: inOrder(values) });
+      } else {
+        const values: string[] = [];
+        collect(state, values);
+        if (values.length === 0) throw new Error("A not_in condition has no values.");
+        append(result, { property, kind: "not_in", values: inOrder(values) });
+      }
+    } else {
+      const { min, max } = state;
+      let below = state.below;
+      if (min !== null && max !== null && min > max) return null;
+      if (below !== null && min !== null && !(min < below)) return null;
+      // x <= max < below already gives x < below.
+      if (below !== null && max !== null && max < below) below = null;
+      if (min === null && max === null && below === null) {
+        throw new Error("A number condition has no bound.");
+      }
+      if (min !== null || max !== null) append(result, { property, kind: "range", min, max });
+      if (below !== null) append(result, { property, kind: "below", value: below });
+    }
+  }
+  return result;
+}
+
+function finiteOrNull(value: number | null): boolean {
+  return value === null || (typeof value === "number" && isFiniteNumber(value));
+}
+
+/**
+ * The string values of one merged property, each once: for `in`, the allowed values that are
+ * not excluded; for `not_in`, the excluded values. Walks the conditions of the property by index.
+ */
+function collect(state: PropertyState, values: string[]): void {
+  const conditions = state.strings;
+  const seen = newSet<string>();
+  const allowed = state.allowed;
+  for (let index = 0; index < conditions.length; index += 1) {
+    const condition = conditions[index];
+    if (condition === undefined) continue;
+    const wanted = allowed === null ? "not_in" : "in";
+    if (condition.kind !== wanted) continue;
+    for (let item = 0; item < condition.values.length; item += 1) {
+      const value = condition.values[item];
+      if (value === undefined || setHas(seen, value)) continue;
+      setAdd(seen, value);
+      const keep =
+        allowed === null ? true : setHas(allowed, value) && !setHas(state.excluded, value);
+      if (keep) append(values, value);
+    }
+  }
+}
+
+/** Entries of a filter in canonical form, OR-combined, without repeats. */
+interface TermSet {
+  readonly work: Work;
+  readonly list: FilterCondition[][];
+  /** The conditions over all entries of the list. */
+  conditions: number;
+  /** Full key of each entry, to drop repeats. */
+  readonly keys: KeyNode;
+  /** Entries with exactly one `in` condition, by the key of everything else. */
+  readonly merges: KeyNode;
+}
+
+function termSet(work: Work): TermSet {
+  return { work, list: [], conditions: 0, keys: keyRoot(), merges: keyRoot() };
+}
+
+/**
+ * Entry keys, looked up in pieces of at most keyPiece characters. V8 hashes a string of more than
+ * 16,383 characters by its length only, so a Map with such keys compares a new key with every key
+ * of the same length, character by character: 256 entries with long values took seconds.
+ */
+interface KeyNode {
+  /** The index in the list of the entry whose key ends here, or -1. */
+  at: number;
+  next: Map<string, KeyNode> | null;
+}
+
+const keyPiece = 8192;
+
+function keyRoot(): KeyNode {
+  return { at: -1, next: null };
+}
+
+/** The node of a key; creates the nodes that are missing. */
+function keyNode(root: KeyNode, key: string): KeyNode {
+  let node = root;
+  for (let start = 0; start < key.length; start += keyPiece) {
+    const piece = sliceText(key, start, start + keyPiece);
+    let next = node.next;
+    if (next === null) {
+      next = newMap<string, KeyNode>();
+      node.next = next;
+    }
+    let child = mapGet(next, piece);
+    if (child === undefined) {
+      child = keyRoot();
+      mapSet(next, piece, child);
+    }
+    node = child;
+  }
+  return node;
+}
+
+function hasEmpty(set: TermSet): boolean {
+  for (let index = 0; index < set.list.length; index += 1) {
+    if (set.list[index]?.length === 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Adds an entry. Two entries that each have exactly one `in` condition and differ only in its
+ * values become one entry with the union of the values: (R and x in A) or (R and x in B) is R and
+ * x in A or B. Entries with two or more `in` conditions are only deduplicated.
+ * Returns false if the set would hold more than maxFilterMatches entries or more than
+ * maxFilterConditions conditions. A later step can still drop entries, so this can give
+ * `per_row` where the finished filter would be within the bounds; it never gives a broader one.
+ */
+function add(set: TermSet, term: FilterCondition[]): boolean {
+  // An entry over the bound can never be returned: stop before the work of merging it.
+  if (term.length > maxFilterConditions) return false;
+  charge(set.work, term.length);
+  let inAt = -1;
+  let inCount = 0;
+  for (let index = 0; index < term.length; index += 1) {
+    if (term[index]?.kind === "in") {
+      inAt = index;
+      inCount += 1;
+    }
+  }
+  if (inCount === 1) {
+    const merge = keyOf(term, inAt);
+    charge(set.work, merge.length >>> 6);
+    const node = keyNode(set.merges, merge);
+    const target = node.at < 0 ? undefined : set.list[node.at];
+    const existing = target?.[inAt];
+    const incoming = term[inAt];
+    if (target !== undefined && existing?.kind === "in" && incoming?.kind === "in") {
+      charge(set.work, conditionWork(existing) + conditionWork(incoming));
+      const values: string[] = [];
+      const seen = newSet<string>();
+      const lists = [existing.values, incoming.values];
+      for (let which = 0; which < lists.length; which += 1) {
+        const list = lists[which] ?? [];
+        for (let item = 0; item < list.length; item += 1) {
+          const value = list[item];
+          if (value === undefined || setHas(seen, value)) continue;
+          setAdd(seen, value);
+          append(values, value);
+        }
+      }
+      target[inAt] = {
+        property: existing.property,
+        kind: "in",
+        values: inOrder(values),
+      };
+      return true;
+    }
+    if (!room(set, term)) return false;
+    node.at = set.list.length;
+    append(set.list, term);
+    return true;
+  }
+  const key = keyOf(term, -1);
+  charge(set.work, key.length >>> 6);
+  const node = keyNode(set.keys, key);
+  if (node.at >= 0) return true;
+  if (!room(set, term)) return false;
+  node.at = set.list.length;
+  append(set.list, term);
+  return true;
+}
+
+/** True if the set can take one more entry; counts its conditions. */
+function room(set: TermSet, term: readonly FilterCondition[]): boolean {
+  if (set.list.length >= maxFilterMatches) return false;
+  set.conditions += term.length;
+  return set.conditions <= maxFilterConditions;
+}
+
+/**
+ * The AND of each entry with each alternative, as a new set. Gives "too_complex" if the step
+ * would combine more than maxPairs pairs, or keep more than maxFilterMatches entries or more than
+ * maxFilterConditions conditions.
+ */
+function product(
+  set: TermSet,
+  alternatives: readonly (readonly FilterCondition[])[],
+): TermSet | typeof tooComplex {
+  if (set.list.length * alternatives.length > maxPairs) return tooComplex;
+  const next = termSet(set.work);
+  for (let index = 0; index < set.list.length; index += 1) {
+    const term = set.list[index];
+    if (term === undefined) throw new Error("A filter entry could not be read.");
+    for (let item = 0; item < alternatives.length; item += 1) {
+      const alternative = alternatives[item];
+      if (alternative === undefined) throw new Error("A filter entry could not be read.");
+      const combined = conjunction(set.work, [term, alternative]);
+      if (combined !== null && !add(next, combined)) return tooComplex;
+    }
+  }
+  return next;
+}
+
+/**
+ * A text key of an entry, leaving out the values of the condition at `skip` (-1: none). Each string is
+ * prefixed with its length, so no two entries share a key. No JSON.stringify: it would look up
+ * toJSON through the prototype chain.
+ */
+function keyOf(term: readonly FilterCondition[], skip: number): string {
+  let key = "";
+  if (skip >= 0) {
+    // The skipped condition's place and property stay in the key; only its values are left out.
+    const skipped = term[skip];
+    if (skipped === undefined) throw new Error("A condition could not be read.");
+    key = `${skip}|${skipped.property.length}:${skipped.property}|`;
+  }
+  for (let index = 0; index < term.length; index += 1) {
+    if (index === skip) continue;
+    const condition = term[index];
+    if (condition === undefined) throw new Error("A condition could not be read.");
+    key += `${condition.property.length}:${condition.property}${condition.kind}`;
+    if (condition.kind === "in" || condition.kind === "not_in") {
+      key += `[${condition.values.length}`;
+      for (let item = 0; item < condition.values.length; item += 1) {
+        const value = condition.values[item] ?? "";
+        key += `,${value.length}:${value}`;
+      }
+      key += "]";
+    } else if (condition.kind === "range") {
+      key += `(${condition.min ?? "n"},${condition.max ?? "n"})`;
+    } else {
+      key += `(${condition.value})`;
+    }
+  }
+  return key;
+}
+
+function freezeTerm(term: readonly FilterCondition[]): readonly FilterCondition[] {
+  const copy: FilterCondition[] = [];
+  for (let index = 0; index < term.length; index += 1) {
+    const condition = term[index];
+    if (condition === undefined) throw new Error("A condition could not be read.");
+    if (condition.kind === "in" || condition.kind === "not_in") {
+      append(
+        copy,
+        freeze({
+          property: condition.property,
+          kind: condition.kind,
+          values: freeze(condition.values),
+        }),
+      );
+    } else {
+      append(copy, freeze(condition));
+    }
+  }
+  return freeze(copy);
+}

@@ -10,7 +10,9 @@ import {
   type Decision,
   type DecisionRecord,
   type DecisionWithoutDigest,
+  type FilterCondition,
   type PriorRequest,
+  type ScopeFilter,
 } from "../../dist/index.js";
 
 /** A subclass can set its own name. */
@@ -75,3 +77,37 @@ export function recordOf(request: unknown, entry: ActionDecision): DecisionRecor
 /** Nor can it stand where a Decision is expected. */
 // @ts-expect-error An ActionDecision is not a Decision.
 export const asDecision: (entry: ActionDecision) => Decision = (entry) => entry;
+
+/** A translator narrows every filter kind and condition kind; a new kind fails to compile. */
+export function describeFilter(filter: ScopeFilter): string {
+  switch (filter.kind) {
+    case "all":
+      return "all";
+    case "none":
+      return `none ${filter.reason ?? "mixed"}`;
+    case "per_row":
+      return `per row ${filter.reason}`;
+    case "any":
+      return filter.matches.map((match) => match.map(describeCondition).join(" and ")).join(" or ");
+    default: {
+      const unknown: never = filter;
+      return unknown;
+    }
+  }
+}
+
+function describeCondition(condition: FilterCondition): string {
+  switch (condition.kind) {
+    case "in":
+    case "not_in":
+      return `${condition.property} ${condition.kind} ${condition.values.join(",")}`;
+    case "range":
+      return `${condition.property} ${String(condition.min)}..${String(condition.max)}`;
+    case "below":
+      return `${condition.property} < ${condition.value}`;
+    default: {
+      const unknown: never = condition;
+      return unknown;
+    }
+  }
+}

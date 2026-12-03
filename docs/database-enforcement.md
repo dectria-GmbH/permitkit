@@ -1,6 +1,8 @@
 # Enforcement inside the database
 
-Status: design note. Nothing in this note is built.
+Status: design note. Options A and B are not built. The section
+[Scope filters in list queries](#scope-filters-in-list-queries) describes `scopeFilter()`, which is
+built.
 
 ## Problem
 
@@ -71,3 +73,96 @@ against a compromised application either. The cost is much higher than option A.
    service with its own database role over a second engine in SQL.
 4. If permitkit ships a helper for option A later, it should be a SQL migration template plus a
    small adapter, as a separate entry point, not part of the core.
+
+## Scope filters in list queries
+
+A list view cannot call `decide()` for every row that it might show. `scopeFilter()` turns the
+policy, the subject and the context into a filter over resource properties (see "Scope filters"
+in [reference.md](reference.md)). The filter admits exactly the rows for which `decide()` gives
+`allow`, if the request of the row is within the request bounds and the database compares values
+the way permitkit does. This section says how to keep it
+that way.
+
+Per result kind:
+
+- `none`: return no rows. Do not run the query.
+- `all`: no condition from the filter. The query still selects only rows of the resource type.
+- `per_row`: load the candidate rows, call `decide()` for each one, and keep the allowed rows.
+- `any`: the OR of the entries in `matches`; each entry is the AND of its conditions. Wrap the OR
+  in parentheses when you add your own conditions: `WHERE tenant_id = $1 AND (e1 OR e2)`, with
+  each entry in parentheses too. `AND` binds tighter than `OR`, so without them `tenant_id = $1
+AND e1 OR e2` reads as `(tenant_id = $1 AND e1) OR e2`, and the rows of `e2` pass for every
+  tenant. That admits more than `decide()` and more than your own scoping.
+- Any other kind: treat it as `per_row`.
+
+Per condition, in PostgreSQL, with `col` the column of the property and `$n` a bound parameter:
+
+| Condition | SQL                                                      |
+| --------- | -------------------------------------------------------- |
+| `in`      | `col = ANY($n::text[])`                                  |
+| `not_in`  | `col IS NOT NULL AND NOT (col = ANY($n::text[]))`        |
+| `range`   | `col >= $min AND col <= $max`, leaving out a `null` side |
+| `below`   | `col < $value`                                           |
+
+Rules:
+
+1. Map property names to columns through a fixed table in code. Never put a property name from
+   the filter into the SQL text. If a property has no column in the table, do not apply the
+   filter; use `per_row`.
+2. Pass every value as a bound parameter. Never build SQL text from values. A query builder that
+   escapes values is not enough for property names; see rule 1.
+3. Use one function that maps a row to `resource.properties`, both for `decide()` and for the
+   column table. If `decide()` sees other values than the database compares, the filter and the
+   decision differ.
+4. Never cast a column to make a condition fit. An `in` or `not_in` condition on a numeric
+   column, or a `range` or `below` condition on a text column, matches no row: write `FALSE`.
+   `amount::text = ANY(...)` would admit a row with `amount = 5` for an `in` list `["5"]`, which
+   `decide()` denies, because 5 is a number and not a string.
+   The extraction that a JSON column needs (`->>` or `->`, see "Mixed types") is not such a
+   cast, as long as a type test guards it.
+5. Scope properties are text columns, read as strings. Limit and threshold properties are numeric
+   columns, read as numbers. SQL `NULL` read as `null` or as a missing property behaves the same
+   on both sides: it meets no condition. For a deny rule, permitkit counts a missing value as
+   inside the rule, and `NOT (col = ANY(...))` is not true for `NULL`, so such a row is left out
+   on both sides.
+
+Traps that make the SQL condition broader than `decide()`:
+
+- Collation. A case-insensitive, accent-insensitive or nondeterministic collation, or a `PAD
+SPACE` collation that ignores trailing spaces, makes `=` match strings that permitkit treats
+  as different. permitkit compares exact strings. Compare with a binary collation, for example
+  `COLLATE "C"` in PostgreSQL or `utf8mb4_bin` in MySQL. Use `text` or `varchar` columns, not
+  `citext` (it compares case-insensitively) and not `char(n)` (it ignores trailing spaces): a
+  collation does not change either, and both make `in` broader.
+- Numbers that are not finite. PostgreSQL sorts `NaN` above every number, so `col >= 0` admits
+  it, and float columns can hold `Infinity`. `decide()` refuses both with `invalid_request`. Use a
+  column type without them, a check constraint, or add `col <> 'NaN'` and a finite test.
+- Precision. A `numeric` value, or a `bigint` above 2^53, can round when the application reads it
+  as a JavaScript number. A row just below a bound in SQL can then be at the bound in `decide()`.
+  A `real` (float4) column also rounds: the stored value `0.7` is 0.699999988... as a float4, so
+  it can be below the bound `0.7` in SQL, while `decide()` sees 0.7 and a threshold of 0.7
+  applies. An untyped parameter next to a `real` column is typed `real` by PostgreSQL, so the
+  bound itself rounds too. Use `integer` columns, or `bigint` inside 2^53, or `double precision`,
+  and give each bound parameter a type, for example `$1::double precision`. Do not use `real`.
+  A JSON number in `jsonb` is `numeric`, so the same rule applies to JSON columns.
+- Text that is not well-formed. permitkit accepts a lone surrogate in a scope value, and a
+  database driver may replace it with U+FFFD before the comparison. Keep scope values well-formed
+  Unicode where they enter your system.
+- Mixed types. A store without fixed column types (SQLite, a JSON column) can hold a number where
+  permitkit expects a string. `NOT IN` then admits the row, while `decide()` counts a non-string
+  value as inside the deny rule. Add a type test to every condition, for example
+  `typeof(col) = 'text'` in SQLite or `jsonb_typeof(props->'p') = 'string'` in PostgreSQL. A
+  `range` or `below` condition on a `jsonb` property needs the test `jsonb_typeof(props->'p') =
+'number'` before the cast. Put the cast inside a `CASE`, so that no row is cast before the
+  test: `CASE WHEN jsonb_typeof(props->'p') = 'number' THEN (props->>'p')::numeric <
+$1::double precision ELSE FALSE END`. Without the test, a string value in the column makes the
+  cast fail or the comparison differ from `decide()`.
+- Values outside the request bounds. A string of more than 4,096 characters, or a row whose
+  properties exceed the request size bounds, gives `invalid_request` in `decide()`. Pass only the
+  catalogue's scope and limit properties to `decide()`, and keep those columns inside the bounds.
+- Age. A filter holds for one policy digest, one subject with its roles and agent grant, and one
+  `context.now`. Build it per request, like a decision; do not cache it across subjects or
+  across policy changes.
+
+The filter selects what a list may show. An action on one resource still calls `decide()` for
+that resource.
