@@ -3,8 +3,9 @@
 // records the call and then calls the original. It also records writes that reach
 // Array.prototype or Object.prototype at a low index. It then runs decide, explain, evaluate,
 // requestDigest, parseRequest, canonicalJson, compilePolicy, reevaluate, toDecisionRecord,
-// decideAndRecord and evaluateApprovals on valid and invalid input and expects no record. A call recorded here is a call that a replacement after load could answer
-// with any value, so this proves for every built-in what replacement-fuzz.test.ts samples.
+// decideAndRecord and evaluateApprovals on valid and invalid input and expects no record. A call
+// recorded here is a call that a replacement after load could answer with any value, so this
+// proves for every built-in what replacement-fuzz.test.ts samples.
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";

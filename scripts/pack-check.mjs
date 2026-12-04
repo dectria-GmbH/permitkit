@@ -1,6 +1,6 @@
 // Lists the files that `npm pack` would put in the tarball and fails if a target in the exports
-// or imports map is missing, if a source map points at a file outside the tarball, or if a path that
-// consumers must not get is present. Run it after `pnpm build`.
+// or imports map is missing, if a source map points at a file outside the tarball, or if a path
+// that consumers must not get is present. Run it after `pnpm build`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
