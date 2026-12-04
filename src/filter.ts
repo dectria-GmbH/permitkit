@@ -83,7 +83,8 @@ const maxPairs = 65_536;
 /**
  * Most work units that one call spends, summed over every step: one per grant or agent grant entry
  * visited and one per permission compared, conjunctionWork per conjunction, one per condition and
- * per value, one more per 64 characters of a property name, a value or an entry key, and
+ * per value, one more per 64 characters of a property name, a value or an entry key, one per four
+ * comparisons to sort the property names of a conjunction (nameSortWork), and
  * (1 + 2 log2(n)) times the units of a scope condition on a list of n values to build and sort it
  * once. The steps that decide() also runs on every call are not charged: the checks before the
  * deny rules, the deny rule pass and the separation of duties check.
@@ -113,11 +114,21 @@ function textWork(text: string): number {
 }
 
 /**
- * The work units of one conjunction before its conditions: it builds the merge state, sorts the
- * names and keys the term, also if the term has no conditions. Sized so that a grant that gives
- * no entry costs about as much CPU per unit as the other steps.
+ * The work units of one conjunction before its conditions: it builds the merge state and keys the
+ * term, also if the term has no conditions. Sized so that a grant that gives no entry costs about
+ * as much CPU per unit as the other steps.
  */
 const conjunctionWork = 16;
+
+/**
+ * The work units of sorting the property names of a conjunction of `count` conditions: one per
+ * four comparisons, about n log2 n of them, times the units of the longest name, because a
+ * comparison reads both names up to twice. A sort of 990 shuffled names costs about as much CPU as
+ * building the merge state of the same conditions, which the units per condition cover.
+ */
+function nameSortWork(count: number, nameUnits: number): number {
+  return (count * log2Ceiling(count) * nameUnits) >>> 2;
+}
 
 /** The work units of one condition: its property name and each of its values. */
 function conditionWork(condition: FilterCondition): number {
@@ -382,6 +393,7 @@ function conjunction(
 ): FilterCondition[] | null {
   charge(work, conjunctionWork);
   const all: FilterCondition[] = [];
+  let nameUnits = 1;
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index];
     if (part === undefined || part === null) return null;
@@ -389,9 +401,12 @@ function conjunction(
       const condition = part[item];
       if (condition === undefined) throw new Error("A condition could not be read.");
       charge(work, conditionWork(condition));
+      const units = textWork(condition.property);
+      if (units > nameUnits) nameUnits = units;
       append(all, condition);
     }
   }
+  charge(work, nameSortWork(all.length, nameUnits));
   return canonical(all);
 }
 

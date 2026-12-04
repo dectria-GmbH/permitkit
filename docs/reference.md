@@ -401,7 +401,9 @@ Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFi
 500,000 units per call. A unit is charged for each role grant and agent grant entry that the call
 visits, also one that gives no entry, and for each permission compared in it; 16 units for each
 conjunction of conditions that it builds; one unit per condition and per value merged; one more for
-each 64 characters of a property name, a value or an internal entry key; and, once per scope
+each 64 characters of a property name, a value or an internal entry key; one unit per four
+comparisons to sort the property names of a conjunction (about `n` times log2(`n`) comparisons for
+`n` conditions, times the units of the longest name); and, once per scope
 condition, these units again for building it, and for a value list of `n` values twice these units
 times log2(`n`) for sorting it. The work bound covers
 everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
