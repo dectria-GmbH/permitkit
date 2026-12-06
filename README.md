@@ -4,7 +4,7 @@ Authorization toolkit for TypeScript: roles, scopes, limits, deny rules, dual ap
 delegated agent access. Every decision is a pure function of the policy and the request, so you
 can log it and re-evaluate it later against the same policy version.
 
-Status: 0.1, in development. The API can change before 1.0.
+Status: 0.2, in development. The API can change before 1.0.
 
 ## Principles
 
@@ -31,7 +31,7 @@ Status: 0.1, in development. The API can change before 1.0.
 Install an exact version from npm:
 
 ```sh
-pnpm add --save-exact permitkit@0.1.0
+pnpm add --save-exact permitkit@0.2.0
 ```
 
 Pin the exact version, because the API can change in any 0.x release. On Node, permitkit needs
