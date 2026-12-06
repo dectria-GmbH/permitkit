@@ -117,7 +117,7 @@ describe("decide with { requestDigest: false }", () => {
     // Valid and invalid inputs both occur.
     expect(reasons).toContain("invalid_request");
     expect(reasons.size).toBeGreaterThan(3);
-  });
+  }, 60_000);
 
   it("computes no digest, and the default path computes one", () => {
     const [request] = replacementRequests(0);

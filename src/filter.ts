@@ -699,9 +699,9 @@ function product(
 }
 
 /**
- * A text key of an entry, leaving out the values of the condition at `skip` (-1: none). Each string is
- * prefixed with its length, so no two entries share a key. No JSON.stringify: it would look up
- * toJSON through the prototype chain.
+ * A text key of an entry, leaving out the values of the condition at `skip` (-1: none). Each
+ * string is prefixed with its length, so no two entries share a key. No JSON.stringify: it would
+ * look up toJSON through the prototype chain.
  */
 function keyOf(term: readonly FilterCondition[], skip: number): string {
   let key = "";
