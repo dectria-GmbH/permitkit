@@ -720,6 +720,46 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     expect(withAssignments(60)).toMatchObject({ kind: "per_row", reason: "too_complex" });
   });
 
+  it("charges the sort of property names to the work bound", { timeout: 60_000 }, () => {
+    const names = shuffled(Array.from({ length: 990 }, (_, i) => `l${i}`));
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read"], scopes: ["p"], limits: names } }),
+      {
+        schema: 2,
+        version: "name-sort",
+        roles: {
+          r: {
+            grants: [
+              {
+                ...everywhereGrant,
+                id: "g",
+                limits: {
+                  kind: "range",
+                  properties: Object.fromEntries(names.map((n, i) => [n, { min: i, max: null }])),
+                },
+              },
+            ],
+          },
+        },
+        denies: [],
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    const withAssignments = (count: number) =>
+      scopeFilter(
+        built,
+        assigned(Array.from({ length: count }, () => ({ role: "r", scope: { kind: "all" } }))),
+      );
+    // Each assignment merges 990 shuffled limit properties. Sorting their names costs about as
+    // much CPU as the rest of the merge. The filter turns per_row at 106 assignments with the
+    // charge for the sort and at 220 without it (about 140 ms of CPU against 60 ms at the bound).
+    // The two flips are 2.1x apart, so 150 is only 1.4x from each: a smaller margin than the
+    // 2x of the other boundary tests, but the only place where this test tells them apart.
+    expect(withAssignments(50)).toMatchObject({ kind: "any" });
+    expect(withAssignments(150)).toMatchObject({ kind: "per_row", reason: "too_complex" });
+  });
+
   it.each(cases)("costs about what decide() costs: $label", (item) => {
     const { policy: compiledPolicy, query, kind, resource, label } = item;
     const request = { ...query, resource: { type: "t", id: "r1", properties: resource } };
