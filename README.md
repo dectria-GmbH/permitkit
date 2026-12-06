@@ -20,6 +20,7 @@ Status: 0.1, in development. The API can change before 1.0.
 - **One identity per human.** A subject is one identity with any number of role assignments.
   permitkit has no notion of a second account for the same person, so dual approval compares
   identity ids. Your identity layer must make sure that one person has one id.
+  If no decision depends on who the human is, see "The subject id" in `docs/reference.md`.
 - **Agents act on behalf of a principal, with narrower rights.** The effective right is the
   intersection of the principal's roles and the agent grant.
 - **No framework, no runtime dependency.** permitkit uses no third-party code at run time. Every
