@@ -47,9 +47,10 @@ be 0.1.1 or higher.
    ```
 
 4. The workflow starts on the tag. It stops if the tagged commit is not on `main` or if the tag is
-   not `v` plus the `package.json` version. It runs `pnpm check`, packs the tarball, runs the
-   smoke test on Node 22.3.0 and waits for approval in the GitHub environment `npm`. After
-   approval it publishes the tarball with provenance.
+   not `v` plus the `package.json` version. It runs `pnpm check`, packs the tarball and runs the
+   smoke test on Node 22.3.0. Then it publishes the tarball with provenance through the GitHub
+   environment `npm`. If the environment has a required reviewer, the publish job waits for that
+   approval first.
 5. Check the release with `npm view permitkit@0.2.0` and `npm audit signatures` in a project that
    installs it.
 
@@ -62,15 +63,16 @@ not. A published version cannot be replaced. If a release is wrong, publish a ne
 
 - Make the repository public before the first workflow release. npm creates provenance only for
   packages built in a public repository.
-- Settings, Environments: create the environment `npm` before the first tag. Add a required
-  reviewer, and limit it to tags that match `v*.*.*`. If the environment does not exist, GitHub
-  creates it on the first run without protection rules, and the publish job runs without
-  approval.
-- Settings, Rules: add a tag ruleset for `v*` that lets only maintainers create, update or delete
-  release tags. GitHub runs the `release.yml` of the tagged commit, so a tag on a commit with a
-  changed workflow could skip the checks. npm checks only the repository, the workflow file name
-  and the environment, not the commit. The reviewer of the `npm` environment confirms that the
-  run is for a tag on `main`.
+- Settings, Environments: create the environment `npm` before the first tag, and limit it to
+  tags that match `v*`. If the environment does not exist, GitHub creates it on the first run
+  without protection rules. A required reviewer is optional. Without one, the publish job starts
+  as soon as the checks pass.
+- Settings, Rules: add a tag ruleset for `v*` that lets only repository admins create, update or
+  delete release tags. GitHub runs the `release.yml` of the tagged commit, so a tag on a commit with
+  a changed workflow could skip the checks. npm checks only the repository, the workflow file name
+  and the environment, not the commit. Without a required reviewer, this ruleset is the only guard
+  against such a tag. With a reviewer, the reviewer also confirms that the run is for a tag on
+  `main`.
 - In the security section of the repository settings, turn on private vulnerability reporting
   (see `SECURITY.md`).
 
