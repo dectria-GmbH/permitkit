@@ -277,6 +277,50 @@ directly. `return await` removes the extra `then` read at return. Every `await` 
 `verify`, this one too, still reads `Promise.prototype.constructor`. A hook that is set and
 removed in that window is not seen, the same limit as a self-removing `then`.
 
+## The subject id
+
+`subject.id` is required, but only a few rules read it. If `act` is `null`, the decision comes from
+`action`, `roles`, `type`, the resource and `context`. The id does not change it. If an agent acts,
+the id can change the decision, because each agent grant must match the subject (see "Agent
+grants" below).
+
+In some apps no decision depends on who the human is. An example is a read-only viewer where every
+visitor gets the same rights. Such an app can pass one of these ids:
+
+- One constant id for all visitors.
+- A stable pseudonym, one per human, that cannot be traced to a person.
+
+Use the same id for a human everywhere: as requester, approver, contributor and prior requester.
+Never reuse an agent id as the id of a human. Never pass an id that changes per session or per
+request for the same human. Approvals and separation of duties compare ids. With a changing id,
+one human can approve their own request or count as two approvers.
+
+If any of the following applies, do not pass a constant id. Each item names the rule and the wrong
+result with a shared id. A stable pseudonym, one per human, keeps each rule correct.
+
+- Approvals (`evaluateApprovals`). The requester, the approvers and the agents in the actor chain
+  compare by id. If two humans share an id, the requester's id also blocks every approver with it
+  (`requester_cannot_approve`), unless the separation rule allows self-approval. Two approvers
+  with the same id count once (`duplicate_approver`), so dual approval cannot be reached.
+- Separation of duties. `priorRequests` (`principalId`) and `contributors` match by id
+  (`sod_prior_request`, `sod_contributor`), where the rule is on. With a shared id, an entry for
+  one person bars every approver who shares the id.
+- Agent grants. The grant's `principalId` and `principalType` must equal the subject's `id` and
+  `type` (`agent_grant_principal_mismatch`). `decide()` and `scopeFilter` both run this check. With
+  a shared id, a grant issued for one visitor is valid for all visitors who share the id.
+- Proofs. A proof binds the approver id (`proof_mismatch`). A proof proves only that the approver
+  with this id approved, so with a shared id it cannot tell the humans apart.
+- Request digest and audit record. The digest covers the policy, the principal type and id, the
+  actor chain with its grants, the action, the resource and the time. The resource part includes
+  its properties. The audit record's actor chain lists the principal type and id. With a shared
+  id, two humans who send the same request get the same digest. Approvals bind to the digest
+  (`digest_mismatch`), so approvals for one human's request also count for the other human's
+  request. The record cannot tell the humans apart.
+
+Except for the agent grant check, the id has no effect on roles, scopes, limits, deny rules and
+`scopeFilter`. The id is a non-empty string of at most 256 characters. Ids compare as exact
+strings.
+
 ## Errors
 
 permitkit throws only for programming and configuration errors. Decisions never throw for bad

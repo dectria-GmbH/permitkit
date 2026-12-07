@@ -75,6 +75,24 @@ describe("outdated majors", () => {
     expect(evaluate(failed, { strict: true, github: false }).code).toBe(2);
   });
 
+  it("marks every exit-2 line as an error annotation on GitHub Actions only", () => {
+    const github = { strict: false, github: true };
+    const cases = [
+      { status: null, stdout: "", error: new Error("ENOENT") },
+      { status: 3, stdout: "{}" },
+      { status: 1, stdout: "", stderr: "Error: ERR_PNPM_OUTDATED_REGISTRY_ERROR\n" },
+      { status: 1, stdout: "not json" },
+      { status: 1, stdout: "[]" },
+    ];
+    for (const input of cases) {
+      const onGithub = evaluate(input, github);
+      const elsewhere = evaluate(input, plain);
+      expect(onGithub.code).toBe(2);
+      expect(onGithub.lines).toEqual([`::error::${elsewhere.lines[0]}`]);
+      expect(elsewhere.lines[0]).toMatch(/^outdated-majors: /);
+    }
+  });
+
   it("is a script that does nothing when imported", () => {
     const result = spawnSync(
       process.execPath,

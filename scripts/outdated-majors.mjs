@@ -30,22 +30,24 @@ export function outdatedMajors(report) {
  * It also exits 1, with no report, when the registry fails.
  */
 export function evaluate({ status, stdout, stderr = "", error }, { strict, github }) {
-  if (error) return { code: 2, lines: [`outdated-majors: pnpm did not run: ${error.message}`] };
+  // A failed check is an error annotation on GitHub Actions, a plain line elsewhere.
+  const failed = (text) => ({ code: 2, lines: [`${github ? "::error::" : ""}${text}`] });
+  if (error) return failed(`outdated-majors: pnpm did not run: ${error.message}`);
   if (status !== 0 && status !== 1) {
-    return { code: 2, lines: [`outdated-majors: pnpm outdated exited with status ${status}`] };
+    return failed(`outdated-majors: pnpm outdated exited with status ${status}`);
   }
   if (status === 1 && stdout.trim() === "") {
     const reason = stderr.trim().split("\n")[0] || "no output";
-    return { code: 2, lines: [`outdated-majors: pnpm outdated failed: ${reason}`] };
+    return failed(`outdated-majors: pnpm outdated failed: ${reason}`);
   }
   let report;
   try {
     report = stdout.trim() === "" ? {} : JSON.parse(stdout);
   } catch (parseError) {
-    return { code: 2, lines: [`outdated-majors: pnpm output is not JSON: ${parseError.message}`] };
+    return failed(`outdated-majors: pnpm output is not JSON: ${parseError.message}`);
   }
   if (report === null || typeof report !== "object" || Array.isArray(report)) {
-    return { code: 2, lines: ["outdated-majors: pnpm output is not a package report"] };
+    return failed("outdated-majors: pnpm output is not a package report");
   }
   const found = outdatedMajors(report);
   const lines = found.map(({ name, current, latest }) => {
