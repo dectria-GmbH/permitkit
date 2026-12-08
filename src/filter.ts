@@ -15,7 +15,7 @@ import {
   type FilterCondition,
 } from "./engine/conditions.js";
 import { PermitkitError } from "./errors.js";
-import { assignmentsOf, ruleTarget, type RuleTarget } from "./exemptions.js";
+import { assignmentsOf, ruleTarget, type RuleTarget, type TargetSlot } from "./exemptions.js";
 import {
   append,
   contains,
@@ -203,12 +203,13 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
   // a deny rule holds for every scope, and only an exempt assignment with scope `all` covers, which
   // lifts the rule for every resource.
   const target = ruleTarget(subject, undefined);
+  const slot: TargetSlot = { ruleTarget: target };
   const exemptCovers: Map<object, FilterCondition[] | null> = newMap();
   const denied: FilterCondition[][][] = [];
   for (let index = 0; index < internal.denies.length; index += 1) {
     const rule = internal.denies[index];
     if (rule === undefined) throw new Error("A deny rule could not be read.");
-    if (!denyRuleVerdict(rule, permission, target).denies) continue;
+    if (!denyRuleVerdict(rule, permission, subject, undefined, slot).denies) continue;
     const ways = waysOut(work, rule, target, exemptCovers);
     if (ways.length === 0) return none("denied_by_rule");
     append(denied, ways);

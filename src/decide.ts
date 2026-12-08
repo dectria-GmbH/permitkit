@@ -6,10 +6,11 @@ import {
   scopeTouches,
   whenApplies,
   type LimitResult,
+  type Properties,
   type ScopeResult,
 } from "./engine/conditions.js";
 import { PermitkitError } from "./errors.js";
-import { exemptingRole, ruleTarget, type RuleTarget } from "./exemptions.js";
+import { exemptingRole, ruleTarget, type RuleTarget, type TargetSlot } from "./exemptions.js";
 import { internalsOf, type CompiledPolicy, type DenyRule, type PolicyInternals } from "./policy.js";
 import { reasonHints, type ReasonCode } from "./reasons.js";
 import {
@@ -229,18 +230,22 @@ const notApplied: DenyVerdict = freeze({ denies: false, exemptedBy: null });
 const applied: DenyVerdict = freeze({ denies: true, exemptedBy: null });
 
 /**
- * Whether a deny rule denies the target's subject this permission on the target's resource. The
+ * Whether a deny rule denies the subject this permission on a resource with these properties. The
  * rule denies if it matches and no exempt role of the rule covers the resource. decide(),
- * scopeFilter() and the approver check of evaluateApprovals() all decide deny rules here.
+ * scopeFilter() and the approver check of evaluateApprovals() all decide deny rules here. The slot
+ * belongs to this subject and these properties; the first matching rule with exempt roles fills it.
  */
 export function denyRuleVerdict(
   rule: DenyRule,
   permission: string,
-  target: RuleTarget,
+  subject: Subject,
+  properties: Properties,
+  slot: TargetSlot,
 ): DenyVerdict {
-  if (!denyRuleMatches(rule, target.subject, permission, target.properties)) return notApplied;
+  if (!denyRuleMatches(rule, subject, permission, properties)) return notApplied;
   if (rule.exemptRoles === undefined) return applied;
-  const exemptedBy = exemptingRole(rule.exemptRoles, target);
+  slot.ruleTarget ??= ruleTarget(subject, properties);
+  const exemptedBy = exemptingRole(rule.exemptRoles, slot.ruleTarget);
   return exemptedBy === null ? applied : { denies: false, exemptedBy };
 }
 
@@ -462,7 +467,10 @@ export interface Evaluation {
   /** The reasons of the agent grant checks: the current actor, then the prior actors. */
   agentReasons: { readonly current: ReasonCode | null; readonly prior: ReasonCode | null } | null;
   heldRoles: Set<string> | null;
-  /** The target of the deny rules, built on first use and kept for every permission. */
+  /**
+   * The target of the deny rules, built at the first matching rule with exempt roles and kept for
+   * every permission.
+   */
   ruleTarget: RuleTarget | null;
 }
 
@@ -582,8 +590,6 @@ function resourceDecision(
   const properties = request.resource.properties;
   evaluation.heldRoles ??= heldRolesOf(request.subject);
   const heldRoles = evaluation.heldRoles;
-  evaluation.ruleTarget ??= ruleTarget(request.subject, properties);
-  const target = evaluation.ruleTarget;
   // Index loops, no for-of: an early exit closes an iterator, and closing reads `return`
   // through the prototype chain, which a polluted Object.prototype supplies.
   for (let index = 0; index < internal.denies.length; index += 1) {
@@ -591,7 +597,7 @@ function resourceDecision(
     // An unreadable deny rule is an internal failure: guarded() turns it into the documented
     // deny with reason invalid_request. It is never skipped.
     if (rule === undefined) throw new Error("A deny rule could not be read.");
-    const verdict = denyRuleVerdict(rule, permission, target);
+    const verdict = denyRuleVerdict(rule, permission, request.subject, properties, evaluation);
     record(
       rule.exemptRoles === undefined
         ? { step: "deny_rule", id: rule.id, matched: verdict.denies }
