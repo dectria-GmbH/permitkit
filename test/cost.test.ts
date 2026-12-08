@@ -4,6 +4,7 @@ import {
   canonicalJson,
   compilePolicy,
   type CompiledPolicy,
+  type PropertyValue,
   decide,
   decideActions,
   defineCatalog,
@@ -352,6 +353,21 @@ function assigned(assignments: object[]): object {
   };
 }
 
+/** Assignments that each scope 10 values of 4,096 characters of the list property. */
+function overlapQuery(count: number): object {
+  return assigned(
+    Array.from({ length: count }, (_, i) => ({
+      role: "r",
+      scope: {
+        kind: "match",
+        properties: {
+          aud: Array.from({ length: 10 }, (_value, j) => `${i}-${j}-`.padEnd(4096, "v")),
+        },
+      },
+    })),
+  );
+}
+
 describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
   /**
    * The filter must cost about what decide() costs on the same query: at most 20 times decide()
@@ -471,7 +487,7 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     query: object;
     kind: string;
     /** The properties of the resource that decide() is timed on. */
-    resource: Record<string, string | number>;
+    resource: Record<string, PropertyValue>;
   }
 
   const wideCases: Case[] = (
@@ -670,6 +686,111 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     };
   }
 
+  /** A catalogue with one list property `aud`, one scope `team` and one limit `n`. */
+  const listCatalog = defineCatalog({
+    t: { actions: ["read"], scopes: ["team"], listScopes: ["aud"], limits: ["n"] },
+  });
+
+  function listPolicy(grantScope: object): CompiledPolicy {
+    return compilePolicy(listCatalog, {
+      schema: 2,
+      version: "lists",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g", scope: grantScope }] } },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+  }
+
+  /**
+   * Many role assignments that each scope other values of the list property: the entries differ
+   * only in the values of one `overlaps` condition and merge into one entry with the union. The
+   * request bound of 20,000 values caps the shape: 256 assignments of 70 short values, or 18
+   * assignments of 1,000 values of 4,096 characters. Both are over the work bound. Each merge is
+   * charged for the union so far, so the work grows with the square of the count: 100 assignments
+   * of 20 values give `any` with one merged entry of 2,000 values.
+   */
+  function listMergeCase(count: number, width: number, length: number, kind: string): Case {
+    const scoped = Array.from({ length: count }, (_, i) => ({
+      role: "r",
+      scope: {
+        kind: "match",
+        properties: {
+          aud: Array.from({ length: width }, (_value, j) => `${i}-${j}-`.padEnd(length, "m")),
+        },
+      },
+    }));
+    return {
+      label: `${count} assignments of ${width.toLocaleString("en")} list values of ${length.toLocaleString("en")} characters`,
+      policy: listPolicy({ kind: "all" }),
+      query: assigned(scoped),
+      kind,
+      resource: { aud: ["0-0-".padEnd(length, "m")] },
+    };
+  }
+
+  /**
+   * Grant, assignment and agent grant scopes on the same list property, each with 1,000 values.
+   * The lists share 999 values and differ in one, so no list is a subset of another: every entry
+   * keeps three `overlaps` conditions, and each subset test reads a whole list.
+   */
+  function threeOverlapsCase(assignments: number, length: number, kind: string): Case {
+    const shared = Array.from({ length: 999 }, (_, j) => `${j}-`.padEnd(length, "s"));
+    const own = (tag: string) => [...shared, tag.padEnd(length, "o")];
+    const grant = {
+      id: "gr",
+      principalId: "u",
+      principalType: "human",
+      agentId: "ag",
+      entries: [
+        {
+          permissions: ["t:read"],
+          scope: { kind: "match", properties: { aud: own("agent") } },
+          limits: { kind: "unlimited" },
+        },
+      ],
+      notBefore: null,
+      expiresAt: "2027-01-01T00:00:00Z",
+      revokedAt: null,
+    };
+    const scoped = Array.from({ length: assignments }, () => ({
+      role: "r",
+      scope: { kind: "match", properties: { aud: own("assignment") } },
+    }));
+    const query = assigned(scoped) as { subject: Record<string, unknown> };
+    return {
+      label: `three overlaps of 1,000 values of ${length.toLocaleString("en")} characters, ${assignments} assignments`,
+      policy: listPolicy({ kind: "match", properties: { aud: own("grant") } }),
+      query: {
+        ...query,
+        subject: { ...query.subject, act: { type: "agent", id: "ag", grant, act: null } },
+      },
+      kind,
+      resource: { aud: [shared[0] ?? ""] },
+    };
+  }
+
+  /** Deny rules that each match 1,000 values of 8 characters of the list property. */
+  function listDenyPolicy(count: number): CompiledPolicy {
+    return compilePolicy(listCatalog, {
+      schema: 2,
+      version: "list-denies",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g" }] } },
+      denies: Array.from({ length: count }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        scope: {
+          kind: "match" as const,
+          properties: {
+            aud: Array.from({ length: 1000 }, (_value, j) => `${i}-${j}-`.padEnd(8, "v")),
+          },
+        },
+      })),
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+  }
+
   const cases: Case[] = [
     ...wideCases,
     denyManyCase(true),
@@ -680,6 +801,12 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     limitFirstCase(),
     sharedPrefixCase(1000, "per_row"),
     sharedPrefixCase(300, "per_row"),
+    listMergeCase(100, 20, 16, "any"),
+    listMergeCase(256, 70, 16, "per_row"),
+    listMergeCase(18, 1000, 4096, "per_row"),
+    threeOverlapsCase(1, 60, "any"),
+    threeOverlapsCase(8, 60, "any"),
+    threeOverlapsCase(4, 4096, "per_row"),
   ];
 
   it("charges the escapes of deny rules to the work bound", () => {
@@ -718,6 +845,32 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     expect(withAssignments(12)).toMatchObject({ kind: "none", reason: null });
     // 60 assignments are over the bound of 500,000 with the escapes.
     expect(withAssignments(60)).toMatchObject({ kind: "per_row", reason: "too_complex" });
+  });
+
+  it("charges the values of overlap conditions to the work bound", () => {
+    const built = listPolicy({ kind: "all" });
+    // Each assignment adds an `overlaps` condition of 10 values of 4,096 characters, about 65
+    // units per value for each read. The filter turns per_row at 31 assignments (measured
+    // 2026-12-08), so 15 and 64 are 2.1x below and above it. Without the charge for the values,
+    // 64 assignments stay far inside the bound.
+    expect(scopeFilter(built, overlapQuery(15))).toMatchObject({ kind: "any" });
+    expect(scopeFilter(built, overlapQuery(64))).toMatchObject({
+      kind: "per_row",
+      reason: "too_complex",
+    });
+  });
+
+  it("charges the values of deny escapes on a list property to the work bound", () => {
+    const query = assigned([{ role: "r", scope: { kind: "all" } }]);
+    // Each deny rule gives a `not_overlaps` escape of 1,000 values of 8 characters. The filter
+    // turns per_row at 17 deny rules (measured 2026-12-08), so 8 and 36 are 2.1x below and above
+    // it. Without the charge for the values it turns at 76, 2.1x above 36: short values make a
+    // short key text, so the charge for the key alone does not reach the bound.
+    expect(scopeFilter(listDenyPolicy(8), query)).toMatchObject({ kind: "any" });
+    expect(scopeFilter(listDenyPolicy(36), query)).toMatchObject({
+      kind: "per_row",
+      reason: "too_complex",
+    });
   });
 
   it("charges the sort of property names to the work bound", { timeout: 60_000 }, () => {
@@ -760,7 +913,7 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     expect(withAssignments(150)).toMatchObject({ kind: "per_row", reason: "too_complex" });
   });
 
-  it.each(cases)("costs about what decide() costs: $label", (item) => {
+  it.for(cases)("costs about what decide() costs: $label", (item, { annotate }) => {
     const { policy: compiledPolicy, query, kind, resource, label } = item;
     const request = { ...query, resource: { type: "t", id: "r1", properties: resource } };
     expect(scopeFilter(compiledPolicy, query).kind).toBe(kind);
@@ -770,9 +923,95 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
       decideMs = Math.min(decideMs, timed(() => decide(compiledPolicy, request)).ms);
       filterMs = Math.min(filterMs, timed(() => scopeFilter(compiledPolicy, query)).ms);
     }
+    void annotate(`scopeFilter/decide CPU ratio ${(filterMs / decideMs).toFixed(2)}`);
     expect(
       filterMs,
       `${label}: scopeFilter ${filterMs.toFixed(1)} ms, decide ${decideMs.toFixed(1)} ms of CPU`,
     ).toBeLessThanOrEqual(ratio * decideMs + slackMs);
+  });
+});
+
+describe("decide() on list properties", { timeout: 300_000 }, () => {
+  /**
+   * The largest request with lists that the request bound allows: 15 list properties of 1,000
+   * values of 4,096 characters (15,015 of the 20,000 values) and 256 role assignments of a role
+   * with 20 grants. Each grant scope shares a value with the first 14 lists and misses the last,
+   * so each of the 5,120 grant checks reads every list. decide() builds the set of each list once
+   * per request; without that cache each check would build 15 sets of 1,000 values again.
+   * The comparison is the same request on the same grants, scoped on a string property instead:
+   * both sides copy, validate and hash the same lists, so the ratio is the cost of the list checks.
+   */
+  const ratio = 2;
+  const rounds = 3;
+  const names = Array.from({ length: 15 }, (_, i) => `a${String(i).padStart(2, "0")}`);
+  const catalog = defineCatalog({ t: { actions: ["read"], scopes: ["s"], listScopes: names } });
+  const lists = names.map((_, i) =>
+    Array.from({ length: 1000 }, (_value, j) => `${i}-${j}-`.padEnd(4096, "w")),
+  );
+  const last = names.length - 1;
+  const listScope = {
+    kind: "match",
+    properties: Object.fromEntries(
+      names.map((name, i) => [name, [i === last ? "missing" : (lists[i]?.[999] ?? "")]]),
+    ),
+  };
+  const stringScope = { kind: "match", properties: { s: ["missing"] } };
+  const policyWith = (scope: object) =>
+    compilePolicy(catalog, {
+      schema: 2,
+      version: "lists",
+      roles: {
+        r: {
+          grants: Array.from({ length: 20 }, (_, i) => ({
+            id: `g${i}`,
+            permissions: ["t:read"],
+            scope,
+            limits: { kind: "unlimited" },
+          })),
+        },
+      },
+      denies: [],
+      approvalRules: [],
+      separationOfDuties: {
+        requesterNeverApprovesSameType: false,
+        exclusiveRequestAndApproveRoles: false,
+      },
+    });
+  const request = {
+    subject: {
+      type: "human",
+      id: "u",
+      roles: Array.from({ length: 256 }, () => ({ role: "r", scope: { kind: "all" } })),
+      act: null,
+    },
+    action: { name: "read" },
+    resource: {
+      type: "t",
+      id: "r1",
+      properties: { s: "x", ...Object.fromEntries(names.map((name, i) => [name, lists[i]])) },
+    },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  };
+
+  it("costs at most twice decide() with string scopes on the same request", ({ annotate }) => {
+    const listPolicy = policyWith(listScope);
+    const stringPolicy = policyWith(stringScope);
+    expect(decide(listPolicy, request)).toMatchObject({
+      outcome: "deny",
+      reason: "scope_mismatch",
+    });
+    expect(decide(stringPolicy, request)).toMatchObject({
+      outcome: "deny",
+      reason: "scope_mismatch",
+    });
+    let listMs = Infinity;
+    let stringMs = Infinity;
+    for (let round = 0; round < rounds; round += 1) {
+      listMs = Math.min(listMs, timed(() => decide(listPolicy, request)).ms);
+      stringMs = Math.min(stringMs, timed(() => decide(stringPolicy, request)).ms);
+    }
+    const message = `15 lists of 1,000 values: decide ${listMs.toFixed(1)} ms on list scopes, ${stringMs.toFixed(1)} ms on a string scope, ratio ${(listMs / stringMs).toFixed(2)}`;
+    void annotate(message);
+    expect({ message, within: listMs <= ratio * stringMs }).toEqual({ message, within: true });
   });
 });
