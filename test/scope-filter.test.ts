@@ -4,6 +4,7 @@
 // than the policy. The filter is read with the semantics that docs/reference.md states for each
 // condition kind, which is also how the SQL translation in docs/database-enforcement.md reads.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -428,13 +429,25 @@ describe("scopeFilter() against decide() with exempt roles", propertyTimeout, ()
 });
 
 describe("policies without exemptRoles", propertyTimeout, () => {
-  // SHA-256 over the JSON of every output below, computed with this test on 418d6fa (0.2.0),
+  // The 80 cases are frozen in scope-filter-golden.json: they are the output of
+  // fc.sample(fc.tuple(policyArb, queryArb), { seed: 20_261_207, numRuns: 80 }) with fast-check
+  // 4.11.0, so an upgrade of fast-check or an edit of the arbitraries does not change them.
+  // SHA-256 over the JSON of every output below, computed with these cases on 418d6fa (0.2.0),
   // before deny rules had exemptRoles. A policy that does not use them must give the same bytes.
+  // The hash also depends on `catalog` and `resources` in this file. To re-record after a change
+  // of those or of the output on purpose: check out src from the release that defines the
+  // expected bytes, run this test, and copy the hash from the failure message.
   const recorded = "7da29fcb37d94ca40af58976cc1396749adf437955839eca7553b26c9b106482";
+  const golden = JSON.parse(
+    readFileSync(new URL("./scope-filter-golden.json", import.meta.url), "utf8"),
+  ) as { cases: [PolicyInput, ScopeFilterQuery][] };
 
   it("give the decisions, explanations, filters and digests of 0.2.0", () => {
     const hash = createHash("sha256");
-    const cases = fc.sample(fc.tuple(policyArb, queryArb), { seed: 20_261_207, numRuns: 80 });
+    const cases = golden.cases;
+    // Control: the frozen cases hold the 80 cases and none uses exemptRoles.
+    expect(cases).toHaveLength(80);
+    expect(cases.some(([input]) => input.denies.some((rule) => "exemptRoles" in rule))).toBe(false);
     for (const [input, query] of cases) {
       const compiled = compilePolicy(catalog, input);
       hash.update(JSON.stringify([compiled.digest, scopeFilter(compiled, query)]));
