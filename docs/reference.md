@@ -409,8 +409,9 @@ per row. `query` is an access request without a resource instance: `subject`, `a
 Every kind except `per_row` admits exactly the resources for which `decide()` gives `allow`, for
 the same subject, action and context. A resource for which `decide()` gives `approval_required`
 is not admitted. This holds for every resource whose request is valid, that is whose properties
-are within the request bounds and are strings, finite numbers, booleans or `null`; `decide()`
-denies any other resource with `invalid_request`. The bounds count the whole request: a subject
+are within the request bounds and are strings, finite numbers, booleans or `null`, or lists of
+strings on a list property (see [List properties](#list-properties-listscopes)); `decide()` denies
+any other resource with `invalid_request`. The bounds count the whole request: a subject
 that uses up most of them (for example a very large agent grant) leaves no room for properties,
 and `decide()` then refuses every resource while the filter can still admit some.
 
@@ -427,20 +428,30 @@ do not know as `per_row`.
 Conditions. Each condition names one resource `property`, and includes a type test: a missing
 property, `null` or a value of the other type never meets it.
 
-| Kind     | Fields       | Met when the property is                                                     |
-| -------- | ------------ | ---------------------------------------------------------------------------- |
-| `in`     | `values`     | a string, and one of `values`.                                               |
-| `not_in` | `values`     | a string, and none of `values`.                                              |
-| `range`  | `min`, `max` | a finite number from `min` to `max`, both inclusive. `null` is an open side. |
-| `below`  | `value`      | a finite number less than `value`.                                           |
+| Kind           | Fields       | Met when the property is                                                     |
+| -------------- | ------------ | ---------------------------------------------------------------------------- |
+| `in`           | `values`     | a string, and one of `values`.                                               |
+| `not_in`       | `values`     | a string, and none of `values`.                                              |
+| `overlaps`     | `values`     | a list of strings that shares at least one value with `values`.              |
+| `not_overlaps` | `values`     | a non-empty list of strings that shares no value with `values`.              |
+| `range`        | `min`, `max` | a finite number from `min` to `max`, both inclusive. `null` is an open side. |
+| `below`        | `value`      | a finite number less than `value`.                                           |
 
-Where the conditions come from: grant scopes, assignment scopes and agent grant scopes give `in`;
-the deny rules that apply to the subject give `not_in` (a resource escapes a deny rule through
-any one of its scope properties); grant and agent grant limits give `range`; an approval
-`threshold` gives `below`. Within one entry, the conditions on one property are merged: one `in`
-or `not_in`, or a `range` and a `below`. `values` lists are non-empty, sorted by code unit and
-without repeats, and properties are sorted by name. Treat a condition kind that you do not know
-as "this filter cannot be applied" and call `decide()` per resource.
+Where the conditions come from: grant scopes, assignment scopes and agent grant scopes give `in`,
+or `overlaps` on a list property of the queried type; the deny rules that apply to the subject give
+`not_in`, or `not_overlaps` on a list property (a resource escapes a deny rule through any one of
+its scope properties); grant and agent grant limits give `range`; an approval `threshold` gives
+`below`. Within one entry, the conditions on one property are merged where the merge keeps the
+meaning: one `in` or `not_in`, or a `range` and a `below`, or one `not_overlaps` next to one or
+more `overlaps`. Two `overlaps` conditions are not merged: a list that shares a value with `A` and
+a value with `B` need not share a value with both. Each must hold. An `overlaps` whose values
+contain all values of another `overlaps` on the same property is dropped, and the values of the
+`not_overlaps` are removed from each `overlaps` (an entry whose `overlaps` loses every value is
+dropped). An entry is a list of conditions that must all hold. Do not key the conditions of an
+entry by property: `overlaps` can occur more than once for the same property in one entry.
+`values` lists are non-empty, sorted by code unit and without repeats, and properties are sorted by
+name. Treat a condition kind that you do not know as "this filter cannot be applied" and call
+`decide()` per resource.
 
 A condition can name a property that the catalogue does not declare as a scope, or an `in`
 condition can name a limit property: assignment scopes and agent grant scopes in the request are
@@ -454,9 +465,10 @@ visits, also one that gives no entry, and for each permission compared in it; 16
 conjunction of conditions that it builds; one unit per condition and per value merged; one more for
 each 64 characters of a property name, a value or an internal entry key; one unit per four
 comparisons to sort the property names of a conjunction (about `n` times log2(`n`) comparisons for
-`n` conditions, times the units of the longest name); and, once per scope
+`n` conditions, times the units of the longest name); once per scope
 condition, these units again for building it, and for a value list of `n` values twice these units
-times log2(`n`) for sorting it. The work bound covers
+times log2(`n`) for sorting it; and the units of the values that each subset test of two `overlaps`
+conditions on one property reads. The work bound covers
 everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
 are the steps that `decide()` also runs: validating the query, the checks that read no
 resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
@@ -465,10 +477,11 @@ multiple of the cost of `decide()`: `decide()` stops at the first grant that cov
 can cost far less on the same input. The cost tests of the repository run the most expensive inputs
 that we found, all valid for the validators, and require each to cost at most 20 times `decide()` on
 one covered resource plus 50 ms of CPU, measured in the same run. Entries that have exactly one `in`
-condition and differ only in its values are merged into one entry. So many role assignments that
-each scope one value of the same property give one entry under a grant whose scope is `all` or names
-only that property. A grant scope or an agent grant scope on another property gives each entry a
-second `in` condition, and such entries are not merged. Each deny rule that applies with `n` scope
+condition, or exactly one `overlaps` condition, and differ only in its values are merged into one
+entry with the union of the values. So many role assignments that each scope one value of the same
+property give one entry under a grant whose scope is `all` or names only that property. A grant
+scope or an agent grant scope on another property gives each entry a second condition, and such
+entries are not merged. Each deny rule that applies with `n` scope
 properties can multiply the number of entries by `n`. Over a bound, the result is `per_row`, also
 where the roles of the request hold so many grants that visiting them uses the work bound. Because
 the bounds hold while the filter is built, the result can be `per_row` where a later step would have
@@ -476,6 +489,58 @@ dropped entries (for example entries that the agent grant contradicts), or where
 conditions would have given `all`.
 
 How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
+
+## List properties (`listScopes`)
+
+A catalogue entry can declare `listScopes`: names of resource properties whose value is a list of
+strings, for example the groups that may see a document. A name may be in only one of `scopes`,
+`listScopes` and `limits` (`catalog_invalid`). A policy scope (grant or deny rule) may name a list
+property like a scope property. The catalogue digest of a catalogue without `listScopes`, or with
+an empty `listScopes`, is the same as before the key existed.
+
+```ts
+const catalog = defineCatalog({
+  document: { actions: ["read"], scopes: ["release"], listScopes: ["audience"] },
+});
+
+// resource.properties: { release: "public", audience: ["g-sales", "g-all"] }
+// subject.roles: [{ role: "reader", scope: { kind: "match", properties: { audience: ["g-sales"] } } }]
+```
+
+Validation, before the request digest (so `invalid_request` keeps `requestDigest: null`):
+
+- A list value is an array of 0 to 1,000 strings, each at most 4,096 characters. Repeats are allowed
+  and have no effect.
+- A list is valid only on a property that the catalogue declares in `listScopes` of
+  `resource.type`. A property in `listScopes` must be a list, `null` or missing. Every other mix is
+  `invalid_request`: a list on any other property, or a string, number or boolean on a list
+  property.
+- `decide`, `explain`, `evaluate`, `decideActions`, `requestDigest`, `scopeFilter`,
+  `decideAndRecord`, `reevaluate` and `evaluateApprovals` check against the catalogue of their
+  policy. `parseRequest` has no policy and refuses every list.
+- `toDecisionRecord` has no policy either. It accepts a list of strings on any property, so that
+  the record of an allowed decision keeps its request. `reevaluate` checks the lists against the
+  catalogue of its policy, and gives `not_replayable` for a list that the catalogue does not
+  declare.
+
+Matching:
+
+| Element                              | Rule on a list property                                                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Grant, assignment, agent grant scope | Covers if the property is a list and shares at least one value with the scope's list. Missing, `null` or `[]` covers nothing.      |
+| Deny rule scope                      | Matches unless the property is a non-empty list that shares no value with the deny list. Missing, `null` or `[]` counts as inside. |
+| Approval `eligibleApprovers: roles`  | Uses the assignment rule above.                                                                                                    |
+| Limits and approval `threshold`      | Not allowed on a list property: they name `limits` only.                                                                           |
+
+The empty list counts as inside a deny scope on purpose. A failed join or an unmapped column also
+gives an empty list, and leaving out a value never escapes a deny rule.
+
+A list that does not overlap gives `scope_mismatch`, as a string outside the scope does. In
+`explain()`, `ScopeResult.actual` shows the list. `scopeFilter()` gives `overlaps` and
+`not_overlaps` conditions for list properties (see [Scope filters](#scope-filters-scopefilter)).
+
+Cost: `decide()` builds a set of each list once per list and reuses it for every scope check, so
+the cost of a decision stays linear in the size of the request plus the scope values that it reads.
 
 ## Size bounds
 
@@ -528,7 +593,10 @@ normalized time is again a valid timestamp. A request time (`context.now`, and `
 
 The request digest has the format tag `permitkit.request/2`. It covers the agent grant entries,
 including their `scope` and `limits` in the schema 2 shape, so digests from the earlier format do
-not match. Audit records have the format tag `permitkit.decision/2`; a record with another tag is
+not match. A list property goes into the digest with its values sorted by code unit and without
+repeats, so the same set of values in another order gives the same digest. The decision and the
+record keep the list as passed. A request without a list has the same digest as before list
+properties existed. Audit records have the format tag `permitkit.decision/2`; a record with another tag is
 `not_replayable`.
 
 ## Plain-data path (`plainDataRuntime`)
