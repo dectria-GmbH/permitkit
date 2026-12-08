@@ -463,17 +463,16 @@ Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFi
 (4,096) conditions over all entries, both also while the filter is built, and a work bound of
 500,000 units per call. A unit is charged for each role grant and agent grant entry that the call
 visits, also one that gives no entry, and for each permission compared in it; 16 units for each
-conjunction of conditions that it builds; one unit for each exempt role of a deny rule that applies
-and for each assignment of such a role that it visits; one unit per condition and per value merged; one more for
-each 64 characters of a property name, a value or an internal entry key; one unit per four
-comparisons to sort the property names of a conjunction (about `n` times log2(`n`) comparisons for
-`n` conditions, times the units of the longest name); once per scope
-condition, these units again for building it (for the scope of an exempt assignment, once per
-call), and for a value list of `n` values twice these units times log2(`n`) for sorting it; and the
-units of the values that each subset test of two `overlaps` conditions on one property reads. The
-work bound covers
-everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
-are the steps that `decide()` also runs: validating the query, the checks that read no
+conjunction of conditions that it builds; one unit for each distinct exempt role of a deny rule that
+applies and for each assignment of such a role that it visits; one unit per condition and per value
+merged; one more for each 64 characters of a property name, a value or an internal entry key; one
+unit per four comparisons to sort the property names of a conjunction (about `n` times log2(`n`)
+comparisons for `n` conditions, times the units of the longest name); once per scope condition,
+these units again for building it (for the scope of an exempt assignment, once per call), and for a
+value list of `n` values twice these units times log2(`n`) for sorting it; and the units of the
+values that each subset test of two `overlaps` conditions on one property reads. The work bound
+covers everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not
+charged are the steps that `decide()` also runs: validating the query, the checks that read no
 resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
 the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a
 multiple of the cost of `decide()`: `decide()` stops at the first grant that covers a resource and
@@ -486,11 +485,10 @@ property give one entry under a grant whose scope is `all` or names only that pr
 scope or an agent grant scope on another property gives each entry a second condition, and such
 entries are not merged. Each deny rule that applies with `n` scope properties can multiply the
 number of entries by `n`, plus one for each assignment of its exempt roles that has a match scope.
-Over a bound, the result is `per_row`, also
-where the roles of the request hold so many grants that visiting them uses the work bound. Because
-the bounds hold while the filter is built, the result can be `per_row` where a later step would have
-dropped entries (for example entries that the agent grant contradicts), or where an entry without
-conditions would have given `all`.
+Over a bound, the result is `per_row`, also where the roles of the request hold so many grants that
+visiting them uses the work bound. Because the bounds hold while the filter is built, the result can
+be `per_row` where a later step would have dropped entries (for example entries that the agent grant
+contradicts), or where an entry without conditions would have given `all`.
 
 How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
 
