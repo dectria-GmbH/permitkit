@@ -3,17 +3,22 @@
 // `allow` for it. Admitting a resource that decide() does not allow would be a filter broader
 // than the policy. The filter is read with the semantics that docs/reference.md states for each
 // condition kind, which is also how the SQL translation in docs/database-enforcement.md reads.
+import { createHash } from "node:crypto";
+
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
   compilePolicy,
   decide,
+  decideActions,
   defineCatalog,
+  explain,
   maxFilterMatches,
   PermitkitError,
   scopeFilter,
   type AccessRequest,
+  type Decision,
   type FilterCondition,
   type Limits,
   type PolicyInput,
@@ -283,6 +288,68 @@ function requestFor(query: ScopeFilterQuery, properties: Record<string, Scalar>)
   return { ...query, resource: { type: "doc", id: "r-1", properties } };
 }
 
+/**
+ * Throws if the filter admits the resource and decide() does not allow it, or the other way
+ * round, or if `none` names a reason that decide() does not give. True if the filter admits it.
+ */
+function expectSame(
+  filter: ScopeFilter,
+  decision: Decision,
+  properties: Record<string, Scalar>,
+): boolean {
+  const inFilter = admits(filter, properties);
+  if (inFilter !== decision.allowed) {
+    throw new Error(
+      `filter ${inFilter ? "admits" : "rejects"} ${JSON.stringify(properties)}, decide gives ${decision.outcome} (${decision.reason}); filter ${JSON.stringify(filter)}`,
+    );
+  }
+  if (filter.kind === "none" && filter.reason !== null && decision.reason !== filter.reason) {
+    throw new Error(`none gives ${filter.reason}, decide gives ${decision.reason}`);
+  }
+  return inFilter;
+}
+
+/** The policies of policyArb with exempt roles on some deny rules, and a role `x` without grants. */
+const exemptPolicyArb: fc.Arbitrary<PolicyInput> = fc
+  .tuple(
+    policyArb,
+    fc.array(fc.option(subsetOf([...roleNames, "x"]), { nil: undefined, freq: 3 }), {
+      minLength: 3,
+      maxLength: 3,
+    }),
+  )
+  .map(([input, exempt]) => ({
+    ...input,
+    roles: { ...input.roles, x: { grants: [] } },
+    denies: input.denies.map((deny, index) => {
+      const exemptRoles = exempt[index];
+      return exemptRoles === undefined ? deny : { ...deny, exemptRoles };
+    }),
+  }));
+
+/** The queries of queryArb with up to two assignments of the role `x`. */
+const exemptQueryArb: fc.Arbitrary<ScopeFilterQuery> = fc
+  .tuple(
+    queryArb,
+    fc.array(fc.record({ role: fc.constant("x"), scope: assignmentScopeArb }), { maxLength: 2 }),
+  )
+  .map(([query, extra]) => ({
+    ...query,
+    subject: { ...query.subject, roles: [...query.subject.roles, ...extra] },
+  }));
+
+/** The policy without the exemptRoles of its deny rules. */
+function withoutExemptions(input: PolicyInput): PolicyInput {
+  return {
+    ...input,
+    denies: input.denies.map((deny) => {
+      const copy = { ...deny };
+      delete copy.exemptRoles;
+      return copy;
+    }),
+  };
+}
+
 // Property runs take several seconds on a slow CI runner; the default 5 s timeout is too short.
 // Under heavy load on a shared machine one run took about 150 s, so the bound is generous.
 const propertyTimeout = { timeout: 600_000 };
@@ -308,20 +375,7 @@ describe("scopeFilter() against decide()", propertyTimeout, () => {
         for (const properties of resources) {
           const decision = decide(policy, requestFor(query, properties));
           decided += 1;
-          const inFilter = admits(filter, properties);
-          if (inFilter) admitted += 1;
-          if (inFilter !== decision.allowed) {
-            throw new Error(
-              `filter ${inFilter ? "admits" : "rejects"} ${JSON.stringify(properties)}, decide gives ${decision.outcome} (${decision.reason}); filter ${JSON.stringify(filter)}`,
-            );
-          }
-          if (
-            filter.kind === "none" &&
-            filter.reason !== null &&
-            decision.reason !== filter.reason
-          ) {
-            throw new Error(`none gives ${filter.reason}, decide gives ${decision.reason}`);
-          }
+          if (expectSame(filter, decision, properties)) admitted += 1;
         }
       }),
       { numRuns: 300 },
@@ -339,6 +393,67 @@ describe("scopeFilter() against decide()", propertyTimeout, () => {
     expect(agentWindow).toBeGreaterThan(0);
     const expectedReasons = ["no_grant", "denied_by_rule", "unknown_permission", "null"];
     expect(expectedReasons.filter((reason) => (noneReasons[reason] ?? 0) === 0)).toEqual([]);
+  });
+});
+
+describe("scopeFilter() against decide() with exempt roles", propertyTimeout, () => {
+  it("admits exactly the resources that decide() allows", () => {
+    const kinds: Record<string, number> = {};
+    let admitted = 0;
+    let lifted = 0;
+    fc.assert(
+      fc.property(exemptPolicyArb, exemptQueryArb, (input, query) => {
+        const policy = compilePolicy(catalog, input);
+        const strict = compilePolicy(catalog, withoutExemptions(input));
+        const filter = scopeFilter(policy, query);
+        kinds[filter.kind] = (kinds[filter.kind] ?? 0) + 1;
+        expect(shapeProblems(filter)).toEqual([]);
+        if (filter.kind === "per_row") return;
+        for (const properties of resources) {
+          const request = requestFor(query, properties);
+          const decision = decide(policy, request);
+          if (expectSame(filter, decision, properties)) admitted += 1;
+          if (decision.allowed && !decide(strict, request).allowed) lifted += 1;
+        }
+      }),
+      { numRuns: 300 },
+    );
+    // Controls, set well below what two runs gave (CONTROLS): the filters reach `any` and admit
+    // resources, and an exemption is what allows some of them.
+    expect(kinds["any"]).toBeGreaterThan(20);
+    expect(admitted).toBeGreaterThan(500);
+    expect(lifted).toBeGreaterThan(50);
+  });
+});
+
+describe("policies without exemptRoles", propertyTimeout, () => {
+  // SHA-256 over the JSON of every output below, computed with this test on 418d6fa (0.2.0),
+  // before deny rules had exemptRoles. A policy that does not use them must give the same bytes.
+  const recorded = "7da29fcb37d94ca40af58976cc1396749adf437955839eca7553b26c9b106482";
+
+  it("give the decisions, explanations, filters and digests of 0.2.0", () => {
+    const hash = createHash("sha256");
+    const cases = fc.sample(fc.tuple(policyArb, queryArb), { seed: 20_261_207, numRuns: 80 });
+    for (const [input, query] of cases) {
+      const compiled = compilePolicy(catalog, input);
+      hash.update(JSON.stringify([compiled.digest, scopeFilter(compiled, query)]));
+      for (const properties of resources) {
+        const request = requestFor(query, properties);
+        hash.update(JSON.stringify(explain(compiled, request)));
+        hash.update(JSON.stringify(decide(compiled, request)));
+      }
+      const actions = decideActions(
+        compiled,
+        {
+          subject: query.subject,
+          resource: { type: "doc", id: "r-1", properties: resources[100] },
+          context: query.context,
+        },
+        ["read", "edit"],
+      );
+      hash.update(JSON.stringify(actions));
+    }
+    expect(hash.digest("hex")).toBe(recorded);
   });
 });
 

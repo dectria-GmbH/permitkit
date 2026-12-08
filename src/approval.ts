@@ -15,9 +15,10 @@ import {
   requestBounds,
   snapshotOf,
 } from "./bounds.js";
-import { decide, denyRuleMatches, permissionOf, requestDigest, type Decision } from "./decide.js";
+import { decide, denyRuleVerdict, permissionOf, requestDigest, type Decision } from "./decide.js";
 import { scopeCovers } from "./engine/conditions.js";
 import { isPermitkitError, PermitkitError } from "./errors.js";
+import { ruleTarget } from "./exemptions.js";
 import {
   append,
   apply,
@@ -466,11 +467,12 @@ async function evaluateApprovalsUnguarded(
       continue;
     }
     let denyRule: DenyRule | undefined;
+    const target = ruleTarget(approver, properties);
     for (let denyIndex = 0; denyIndex < internal.denies.length; denyIndex += 1) {
       const candidate = internal.denies[denyIndex];
       // An unreadable deny rule is an internal failure; the catch above denies.
       if (candidate === undefined) throw new TypeError("A deny rule could not be read.");
-      if (denyRuleMatches(candidate, approver, permission, properties)) {
+      if (denyRuleVerdict(candidate, permission, target).denies) {
         denyRule = candidate;
         break;
       }

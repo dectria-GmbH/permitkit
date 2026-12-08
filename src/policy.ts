@@ -362,6 +362,7 @@ function checkReferences(catalog: Catalog, document: PolicyDocument): PolicyIssu
       limitsKey: "limits",
     });
     if (deny.roles !== undefined) checkRoles(deny.roles, `${path}.roles`);
+    if (deny.exemptRoles !== undefined) checkRoles(deny.exemptRoles, `${path}.exemptRoles`);
   }
 
   const ruled = newMap<string, string>();
