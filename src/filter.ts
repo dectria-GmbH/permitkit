@@ -865,10 +865,13 @@ function keyOf(term: readonly FilterCondition[], skip: number): string {
   let key = "";
   if (skip >= 0) {
     // The skipped condition's place, kind and property stay in the key; only its values are left
-    // out.
+    // out. An `in` key keeps the text of release 0.2.0, because add() charges the key length and
+    // a longer key would move the work bound for inputs without lists. An `overlaps` key has the
+    // marker `o|` after the place, where an `in` key has a digit, so the two never share a key.
     const skipped = term[skip];
     if (skipped === undefined) throw new Error("A condition could not be read.");
-    key = `${skip}|${skipped.kind}|${skipped.property.length}:${skipped.property}|`;
+    const marker = skipped.kind === "overlaps" ? "o|" : "";
+    key = `${skip}|${marker}${skipped.property.length}:${skipped.property}|`;
   }
   for (let index = 0; index < term.length; index += 1) {
     if (index === skip) continue;
