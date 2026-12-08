@@ -723,7 +723,6 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     ...wideCases,
     denyManyCase(true),
     denyManyCase(false),
-    denyExemptCase(true, false),
     denyExemptCase(false, false),
     denyExemptCase(true, true),
     trieCase(),

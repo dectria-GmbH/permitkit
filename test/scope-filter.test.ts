@@ -418,8 +418,9 @@ describe("scopeFilter() against decide() with exempt roles", propertyTimeout, ()
       }),
       { numRuns: 300 },
     );
-    // Controls, set well below what two runs gave (CONTROLS): the filters reach `any` and admit
-    // resources, and an exemption is what allows some of them.
+    // Controls, set well below what two runs gave (any 87 and 68, admitted 1,838 and 2,084, and
+    // lifted 435 and 189 of 75,600 decisions): the filters reach `any` and admit resources, and an
+    // exemption is what allows some of them.
     expect(kinds["any"]).toBeGreaterThan(20);
     expect(admitted).toBeGreaterThan(500);
     expect(lifted).toBeGreaterThan(50);
