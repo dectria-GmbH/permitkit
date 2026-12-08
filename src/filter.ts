@@ -350,14 +350,12 @@ function waysOut(
       append(ways, [condition]);
     }
   }
+  // compilePolicy() lists each exempt role of a rule once.
   const exempt = rule.exemptRoles ?? [];
-  const seen = newSet<string>();
   for (let index = 0; index < exempt.length; index += 1) {
     const role = exempt[index];
     if (role === undefined) throw new Error("A deny rule could not be read.");
     charge(work, 1);
-    if (setHas(seen, role)) continue;
-    setAdd(seen, role);
     const assignments = assignmentsOf(target, role);
     for (let item = 0; item < assignments.length; item += 1) {
       const assignment = assignments[item];

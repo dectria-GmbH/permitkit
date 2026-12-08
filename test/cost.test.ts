@@ -771,6 +771,43 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     expect(withAssignments(60)).toMatchObject({ kind: "per_row", reason: "too_complex" });
   });
 
+  it("charges an exempt role that a deny rule lists more than once only once", () => {
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read", "edit"], scopes: ["p"] } }),
+      {
+        schema: 2,
+        version: "exempt-repeat",
+        roles: {
+          s: {
+            grants: Array.from({ length: 3000 }, (_, i) => ({
+              ...everywhereGrant,
+              id: `g${i}`,
+              permissions: ["t:edit"],
+            })),
+          },
+          e: { grants: [] },
+        },
+        denies: Array.from({ length: 40 }, (_, i) => ({
+          id: `d${i}`,
+          permissions: ["t:read"],
+          exemptRoles: Array.from({ length: 9000 }, () => "e"),
+          scope: { kind: "match" as const, properties: { p: ["z"] } },
+        })),
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    // The document keeps what was written; only the compiled rules list `e` once.
+    expect(built.document.denies[0]?.exemptRoles).toHaveLength(9000);
+    // 50 assignments visit 3,000 grants each (300,000 units). Charged per entry, the exempt lists
+    // would add 360,000 units and pass the bound of 500,000; charged per distinct role they add 40.
+    const filter = scopeFilter(
+      built,
+      assigned(Array.from({ length: 50 }, () => ({ role: "s", scope: { kind: "all" } }))),
+    );
+    expect(filter).toMatchObject({ kind: "none", reason: null });
+  });
+
   it("charges the sort of property names to the work bound", { timeout: 60_000 }, () => {
     const names = shuffled(Array.from({ length: 990 }, (_, i) => `l${i}`));
     const built = compilePolicy(
