@@ -144,6 +144,27 @@ describe("catalogue listScopes", () => {
     expect((error as PermitkitError).code).toBe("catalog_invalid");
     expect(JSON.stringify((error as PermitkitError).issues)).toContain(message);
   });
+
+  it.each([
+    ["a string", "aud"],
+    ["a number", 5],
+    ["an object", { aud: true }],
+  ])("refuses list scopes given as %s", (_label, listScopes) => {
+    let error: unknown;
+    try {
+      defineCatalog({ doc: { actions: ["read"], listScopes } as never });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(PermitkitError);
+    expect((error as PermitkitError).code).toBe("catalog_invalid");
+    expect((error as PermitkitError).issues).toEqual([
+      expect.objectContaining({
+        path: "doc.listScopes",
+        message: "List scopes must be a list of property names.",
+      }),
+    ]);
+  });
 });
 
 describe("policies on list properties", () => {

@@ -494,7 +494,8 @@ How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcemen
 
 A catalogue entry can declare `listScopes`: names of resource properties whose value is a list of
 strings, for example the groups that may see a document. A name may be in only one of `scopes`,
-`listScopes` and `limits` (`catalog_invalid`). A policy scope (grant or deny rule) may name a list
+`listScopes` and `limits` (`catalog_invalid`). `listScopes` must be an array, `null` or missing; any
+other value is `catalog_invalid`. A policy scope (grant or deny rule) may name a list
 property like a scope property. The catalogue digest of a catalogue without `listScopes`, or with
 an empty `listScopes`, is the same as before the key existed.
 

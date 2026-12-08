@@ -92,10 +92,15 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
       issues.push(issue(`${type}.actions`, "Every action name must be a string."));
       continue;
     }
+    // A string would spread into one-letter names. scopes and limits keep the 0.2.0 reading.
+    const listScopes: unknown = Object.hasOwn(entry, "listScopes") ? entry.listScopes : undefined;
+    if (listScopes !== undefined && listScopes !== null && !Array.isArray(listScopes)) {
+      issues.push(issue(`${type}.listScopes`, "List scopes must be a list of property names."));
+    }
     const lists = {
       actions: actionNames,
       scopes: [...((Object.hasOwn(entry, "scopes") ? entry.scopes : undefined) ?? [])],
-      listScopes: [...((Object.hasOwn(entry, "listScopes") ? entry.listScopes : undefined) ?? [])],
+      listScopes: Array.isArray(listScopes) ? [...(listScopes as readonly string[])] : [],
       limits: [...((Object.hasOwn(entry, "limits") ? entry.limits : undefined) ?? [])],
     };
     for (const key of ["actions", "scopes", "listScopes", "limits"] as const) {
