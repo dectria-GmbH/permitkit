@@ -19,7 +19,7 @@ import { decide, denyRuleVerdict, permissionOf, requestDigest, type Decision } f
 import { scopeCovers } from "./engine/conditions.js";
 import { requestChecksOf } from "./request.js";
 import { isPermitkitError, PermitkitError } from "./errors.js";
-import { ruleTarget } from "./exemptions.js";
+import type { TargetSlot } from "./exemptions.js";
 import {
   append,
   apply,
@@ -414,6 +414,8 @@ async function evaluateApprovalsUnguarded(
     setAdd(chainAgentIds, actor.id);
   }
 
+  // The deny rule target of the current approver, emptied for each approver.
+  const slot: TargetSlot = { ruleTarget: null };
   const counted: string[] = [];
   const rejected: ApprovalRejection[] = [];
   const waived: ApprovalWaiver[] = [];
@@ -470,12 +472,12 @@ async function evaluateApprovalsUnguarded(
       continue;
     }
     let denyRule: DenyRule | undefined;
-    const target = ruleTarget(approver, properties);
+    slot.ruleTarget = null;
     for (let denyIndex = 0; denyIndex < internal.denies.length; denyIndex += 1) {
       const candidate = internal.denies[denyIndex];
       // An unreadable deny rule is an internal failure; the catch above denies.
       if (candidate === undefined) throw new TypeError("A deny rule could not be read.");
-      if (denyRuleVerdict(candidate, permission, target).denies) {
+      if (denyRuleVerdict(candidate, permission, approver, properties, slot).denies) {
         denyRule = candidate;
         break;
       }

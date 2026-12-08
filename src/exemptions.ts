@@ -24,6 +24,14 @@ export interface RuleTarget {
   readonly covered: Map<string, boolean>;
 }
 
+/**
+ * Holds the rule target of one subject and one resource. It stays null until a matching deny rule
+ * has exempt roles, so a policy without `exemptRoles` builds no target.
+ */
+export interface TargetSlot {
+  ruleTarget: RuleTarget | null;
+}
+
 export function ruleTarget(subject: Subject, properties: Properties): RuleTarget {
   return { subject, properties, byRole: null, covered: newMap() };
 }
