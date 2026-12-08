@@ -10,9 +10,11 @@ import {
   type Decision,
   type DecisionRecord,
   type DecisionWithoutDigest,
+  type DenyRule,
   type FilterCondition,
   type PriorRequest,
   type ScopeFilter,
+  type TraceStep,
 } from "../../dist/index.js";
 
 /** A subclass can set its own name. */
@@ -110,4 +112,24 @@ function describeCondition(condition: FilterCondition): string {
       return unknown;
     }
   }
+}
+
+/** A deny rule can name the roles that lift it; without the key it applies to every role. */
+export const liftedRule: DenyRule = {
+  id: "unreleased",
+  permissions: ["document:read"],
+  scope: { kind: "match", properties: { release: ["draft"] } },
+  exemptRoles: ["preview"],
+};
+export const strictRule: DenyRule = {
+  id: "frozen",
+  permissions: ["document:read"],
+  scope: { kind: "all" },
+};
+// @ts-expect-error exemptRoles is a list of role names.
+export const oneRole: DenyRule = { ...strictRule, exemptRoles: "preview" };
+
+/** The exempt role that lifted a deny rule step: null if none did, undefined for a plain rule. */
+export function exemptionOf(step: TraceStep): string | null | undefined {
+  return step.step === "deny_rule" ? step.exemptedBy : undefined;
 }
