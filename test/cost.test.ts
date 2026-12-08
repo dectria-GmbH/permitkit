@@ -801,6 +801,9 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     limitFirstCase(),
     sharedPrefixCase(1000, "per_row"),
     sharedPrefixCase(300, "per_row"),
+    // Budget guards: the list rows check CPU time against decide(), not one code path. Turning
+    // off one charge or branch does not move them. Only the 256 x 70 and 18 x 1,000 rows change
+    // kind when the charge for list values is turned off.
     listMergeCase(100, 20, 16, "any"),
     listMergeCase(256, 70, 16, "per_row"),
     listMergeCase(18, 1000, 4096, "per_row"),
