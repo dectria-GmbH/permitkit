@@ -20,7 +20,8 @@ import { PermitkitError } from "./errors.js";
 import { append, bareObject, defineData, freeze, mapGet, mapSet, newMap } from "./intrinsics.js";
 import { internalsOf, type CompiledPolicy, type PolicyInternals } from "./policy.js";
 import type { ReasonCode } from "./reasons.js";
-import { action, requestWithoutAction, type RequestWithoutAction } from "./request.js";
+import { resourceEntryOf } from "./catalog.js";
+import { action, requestChecksOf, type RequestWithoutAction } from "./request.js";
 import { invalid, type Issue } from "./validate.js";
 
 /** The most actions that one decideActions() call reads. The request array limit. */
@@ -107,7 +108,7 @@ function run(
 ): ActionDecisions {
   const items = list === undefined ? null : plainItems(list, maxActions);
   if (items === undefined) return { valid: false, policy: policyRef, actions: [] };
-  const request = parseWithoutAction(input);
+  const request = parseWithoutAction(policy, input);
   let evaluation: Evaluation | undefined;
   if (request !== undefined) {
     try {
@@ -146,13 +147,19 @@ function run(
   return { valid: true, policy: policyRef, actions: results };
 }
 
-/** Size guard plus validation, as parseRequest() does for a whole request. Never throws. */
-function parseWithoutAction(input: unknown): RequestWithoutAction | undefined {
+/**
+ * Size guard plus validation with the list properties of the policy's catalogue, as decide()
+ * does for a whole request. Never throws.
+ */
+function parseWithoutAction(
+  policy: CompiledPolicy,
+  input: unknown,
+): RequestWithoutAction | undefined {
   try {
     const snapshot = boundedSnapshot(input, withoutActionBounds);
     if (snapshot === undefined) return undefined;
     const issues: Issue[] = [];
-    const request = requestWithoutAction(snapshot, null, issues);
+    const request = requestChecksOf(policy.catalog).requestWithoutAction(snapshot, null, issues);
     return request === invalid ? undefined : request;
   } catch {
     return undefined;
@@ -161,12 +168,7 @@ function parseWithoutAction(input: unknown): RequestWithoutAction | undefined {
 
 /** The actions that the catalogue lists for the resource type, or none for an unknown type. */
 function catalogActions(policy: CompiledPolicy, request: RequestWithoutAction): readonly string[] {
-  const resources = policy.catalog.resources;
-  for (let index = 0; index < resources.length; index += 1) {
-    const resource = resources[index];
-    if (resource !== undefined && resource.type === request.resource.type) return resource.actions;
-  }
-  return [];
+  return resourceEntryOf(policy.catalog, request.resource.type)?.actions ?? [];
 }
 
 function nameOf(item: unknown): string | null {

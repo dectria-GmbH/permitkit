@@ -1,11 +1,11 @@
 import { boundedSnapshot, wrapperBounds } from "./bounds.js";
 import { canonicalJson } from "./canonical.js";
-import { decide, parseRequest, type Decision } from "./decide.js";
+import { decide, parseRequestFor, parseWith, type Decision } from "./decide.js";
 import { isPermitkitError, PermitkitError } from "./errors.js";
 import { append, ownDataValue } from "./intrinsics.js";
 import { isCompiledPolicy, type CompiledPolicy } from "./policy.js";
 import { storedRecord } from "./record.js";
-import type { AccessRequest } from "./request.js";
+import { recordedRequest, type AccessRequest } from "./request.js";
 import { invalid, type Issue } from "./validate.js";
 
 export interface ActorChainEntry {
@@ -59,7 +59,9 @@ export function toDecisionRecord(request: unknown, decision: Decision): Decision
       "toDecisionRecord() needs a decision with requestDigest, from decide() without the opt-out.",
     );
   }
-  const parsed = parseRequest(request);
+  // No policy here, so a list of strings may sit on any property; reevaluate() checks the lists
+  // against the catalogue of its policy.
+  const parsed = parseWith(recordedRequest, request);
   try {
     return buildRecord(parsed.ok ? parsed.request : null, decision, digestValue);
   } catch {
@@ -131,7 +133,7 @@ function reevaluateChecked(policy: CompiledPolicy, record: DecisionRecord): Reev
   }
   const storedRequest = stored.request;
   if (storedRequest === null) return { status: "not_replayable" };
-  const parsed = parseRequest(storedRequest);
+  const parsed = parseRequestFor(policy.catalog, storedRequest);
   if (!parsed.ok) return { status: "not_replayable" };
   const decision = decide(policy, parsed.request);
   let same: boolean;
@@ -171,7 +173,7 @@ export function decideAndRecord(
 ): { decision: Decision; record: DecisionRecord } {
   let evaluated: AccessRequest | null = null;
   try {
-    const parsed = parseRequest(request);
+    const parsed = parseRequestFor(policy.catalog, request);
     evaluated = parsed.ok ? parsed.request : null;
   } catch {
     // Treat an input that cannot be read as invalid; decide(policy, null) denies.

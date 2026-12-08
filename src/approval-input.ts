@@ -223,35 +223,43 @@ const priorRequestList = list(priorRequest);
 /** The input after the first pass: the separation rule is not checked yet. */
 export type CheckedApprovalInput = Omit<ApprovalInput, "separation"> & { separation?: unknown };
 
-/** The whole input. The request follows the rules of `accessRequest`, depth limit included. */
-export const approvalInput: Check<CheckedApprovalInput> = (value, path, issues) => {
-  if (!isObject(value)) return fail(issues, path, "Expected an approval input object.");
-  const request = required(value, "request", path, issues, accessRequest);
-  const approvals = required(value, "approvals", path, issues, approvalList);
-  const now = required(value, "now", path, issues, requestTime);
-  const prior = optional(value, "priorRequests", path, issues, priorRequestList);
-  // Checked later with separationRule, so that a bad rule has its own reason.
-  const separation = optional(value, "separation", path, issues, anything);
-  const known = knownKeys(
-    value,
-    ["request", "approvals", "now", "priorRequests", "separation"],
-    path,
-    issues,
-  );
-  if (
-    request === invalid ||
-    approvals === invalid ||
-    now === invalid ||
-    prior.value === invalid ||
-    !known
-  ) {
-    return invalid;
-  }
-  return bare({
-    request,
-    approvals,
-    now,
-    ...(prior.present ? { priorRequests: prior.value } : {}),
-    ...(separation.value === undefined ? {} : { separation: separation.value }),
-  });
-};
+/**
+ * The whole input. The request follows the rules of the given request validator, depth limit
+ * included.
+ */
+export function approvalInputWith(requestCheck: Check<AccessRequest>): Check<CheckedApprovalInput> {
+  return (value, path, issues) => {
+    if (!isObject(value)) return fail(issues, path, "Expected an approval input object.");
+    const request = required(value, "request", path, issues, requestCheck);
+    const approvals = required(value, "approvals", path, issues, approvalList);
+    const now = required(value, "now", path, issues, requestTime);
+    const prior = optional(value, "priorRequests", path, issues, priorRequestList);
+    // Checked later with separationRule, so that a bad rule has its own reason.
+    const separation = optional(value, "separation", path, issues, anything);
+    const known = knownKeys(
+      value,
+      ["request", "approvals", "now", "priorRequests", "separation"],
+      path,
+      issues,
+    );
+    if (
+      request === invalid ||
+      approvals === invalid ||
+      now === invalid ||
+      prior.value === invalid ||
+      !known
+    ) {
+      return invalid;
+    }
+    return bare({
+      request,
+      approvals,
+      now,
+      ...(prior.present ? { priorRequests: prior.value } : {}),
+      ...(separation.value === undefined ? {} : { separation: separation.value }),
+    });
+  };
+}
+
+/** The whole input. The request follows the rules of `accessRequest`: no list properties. */
+export const approvalInput: Check<CheckedApprovalInput> = approvalInputWith(accessRequest);

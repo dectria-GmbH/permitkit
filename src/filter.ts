@@ -6,6 +6,7 @@
  */
 
 import { compareText } from "./canonical.js";
+import { resourceEntryOf } from "./catalog.js";
 import { checkBeforeResource, denyRuleMatches, parseRequest } from "./decide.js";
 import {
   coverConditions,
@@ -86,8 +87,9 @@ const maxPairs = 65_536;
  * per value, one more per 64 characters of a property name, a value or an entry key, one per four
  * comparisons to sort the property names of a conjunction (nameSortWork), and
  * (1 + 2 log2(n)) times the units of a scope condition on a list of n values to build and sort it
- * once. The steps that decide() also runs on every call are not charged: the checks before the
- * deny rules, the deny rule pass and the separation of duties check.
+ * once, and the units of the values that a subset test of two `overlaps` conditions reads. The
+ * steps that decide() also runs on every call are not charged: the checks before the deny rules,
+ * the deny rule pass and the separation of duties check.
  */
 const maxWork = 500_000;
 
@@ -130,15 +132,26 @@ function nameSortWork(count: number, nameUnits: number): number {
   return (count * log2Ceiling(count) * nameUnits) >>> 2;
 }
 
+/** A condition with a list of string values. */
+type ValueCondition = Extract<FilterCondition, { readonly values: readonly string[] }>;
+
+/** True for the kinds with a value list: `in`, `not_in`, `overlaps` and `not_overlaps`. */
+function hasValues(condition: FilterCondition): condition is ValueCondition {
+  const kind = condition.kind;
+  return kind === "in" || kind === "not_in" || kind === "overlaps" || kind === "not_overlaps";
+}
+
+/** The work units of a list of values. */
+function valuesWork(values: readonly string[]): number {
+  let amount = 0;
+  for (let item = 0; item < values.length; item += 1) amount += textWork(values[item] ?? "");
+  return amount;
+}
+
 /** The work units of one condition: its property name and each of its values. */
 function conditionWork(condition: FilterCondition): number {
-  let amount = textWork(condition.property);
-  if (condition.kind === "in" || condition.kind === "not_in") {
-    for (let item = 0; item < condition.values.length; item += 1) {
-      amount += textWork(condition.values[item] ?? "");
-    }
-  }
-  return amount;
+  const amount = textWork(condition.property);
+  return hasValues(condition) ? amount + valuesWork(condition.values) : amount;
 }
 
 /**
@@ -189,6 +202,8 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
   const first = checkBeforeResource(internal, policy, parsed, ignoreStep, false);
   if (!first.ok) return none(first.verdict.reason);
   const request = first.request;
+  // The list properties of the queried type: a scope on one gives an overlap condition.
+  const lists = resourceEntryOf(policy.catalog, request.resource.type)?.listScopes ?? [];
 
   const permission = first.permission;
   const subject = request.subject;
@@ -205,7 +220,7 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
     const rule = internal.denies[index];
     if (rule === undefined) throw new Error("A deny rule could not be read.");
     if (!denyRuleMatches(rule, subject, permission, undefined)) continue;
-    const escape = presorted(work, escapeConditions(rule.scope));
+    const escape = presorted(work, escapeConditions(rule.scope, lists));
     if (escape === null) return none("denied_by_rule");
     append(escapes, escape);
     uniform = false;
@@ -229,11 +244,11 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
       charge(work, 1 + grant.permissions.length);
       if (!contains(grant.permissions, permission)) continue;
       granted = true;
-      if (scope === undefined) scope = presorted(work, coverConditions(assignment.scope));
+      if (scope === undefined) scope = presorted(work, coverConditions(assignment.scope, lists));
       let parts = mapGet(grantParts, grant);
       if (parts === undefined) {
         parts = {
-          scope: presorted(work, coverConditions(grant.scope)),
+          scope: presorted(work, coverConditions(grant.scope, lists)),
           limits: limitConditions(grant.limits),
         };
         mapSet(grantParts, grant, parts);
@@ -259,7 +274,7 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
       charge(work, 1 + entry.permissions.length);
       if (!contains(entry.permissions, permission)) continue;
       const term = conjunction(work, [
-        presorted(work, coverConditions(entry.scope)),
+        presorted(work, coverConditions(entry.scope, lists)),
         limitConditions(entry.limits),
       ]);
       if (term !== null && !add(entries, term)) return perRow();
@@ -335,7 +350,7 @@ interface GrantParts {
 }
 
 /**
- * The conditions with the values of each `in` and `not_in` condition sorted. Every condition is
+ * The conditions with the values of each condition with a value list sorted. Every condition is
  * charged once for building it, also a list of one value, and a list is charged for the
  * comparisons of its sort: about n log2 n of them, each of which reads two values up to twice
  * (compareText tests `<` and then `>`). Every later conjunction gets the lists sorted, and the
@@ -347,7 +362,7 @@ function presorted(work: Work, conditions: FilterCondition[] | null): FilterCond
   for (let index = 0; index < conditions.length; index += 1) {
     const condition = conditions[index];
     if (condition === undefined) throw new Error("A condition could not be read.");
-    if (condition.kind !== "in" && condition.kind !== "not_in") {
+    if (!hasValues(condition)) {
       charge(work, conditionWork(condition));
       append(result, condition);
       continue;
@@ -358,7 +373,7 @@ function presorted(work: Work, conditions: FilterCondition[] | null): FilterCond
       continue;
     }
     const values = sorted(condition.values, compareText);
-    append(result, { property: condition.property, kind: condition.kind, values });
+    append(result, withValues(condition, values));
   }
   return result;
 }
@@ -407,17 +422,26 @@ function conjunction(
     }
   }
   charge(work, nameSortWork(all.length, nameUnits));
-  return canonical(all);
+  return canonical(work, all);
+}
+
+/** The condition with other values, of the same kind and on the same property. */
+function withValues(condition: ValueCondition, values: readonly string[]): ValueCondition {
+  return { property: condition.property, kind: condition.kind, values };
 }
 
 /** What one property must meet, merged from every condition on it. */
 interface PropertyState {
   text: boolean;
   number: boolean;
-  /** The `in` or `not_in` conditions on this property, in input order. */
+  list: boolean;
+  /** The `in`, `not_in` and `not_overlaps` conditions on this property, in input order. */
   strings: FilterCondition[];
+  /** The values of each `overlaps` condition on this property, in input order. */
+  overlaps: (readonly string[])[];
   /** Allowed strings, or null for any string. */
   allowed: Set<string> | null;
+  /** The values of the `not_in` or the `not_overlaps` conditions. */
   excluded: Set<string>;
   min: number | null;
   max: number | null;
@@ -426,10 +450,11 @@ interface PropertyState {
 
 /**
  * The conjunction of the conditions, merged per property and sorted: per property one string
- * condition (`in` or `not_in`), or `range` and `below`. Null if no value can meet them all, for
- * example a string condition and a number condition on one property, or disjoint lists.
+ * condition (`in` or `not_in`), or `range` and `below`, or list conditions (see listConditions).
+ * Null if no value can meet them all, for example a string condition and a number condition on
+ * one property, or disjoint lists.
  */
-function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | null {
+function canonical(work: Work, conditions: readonly FilterCondition[]): FilterCondition[] | null {
   const states = newMap<string, PropertyState>();
   const names: string[] = [];
   for (let index = 0; index < conditions.length; index += 1) {
@@ -440,7 +465,9 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
       state = {
         text: false,
         number: false,
+        list: false,
         strings: [],
+        overlaps: [],
         allowed: null,
         excluded: newSet<string>(),
         min: null,
@@ -462,6 +489,17 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
       state.allowed = next;
     } else if (condition.kind === "not_in") {
       state.text = true;
+      append(state.strings, condition);
+      for (let item = 0; item < condition.values.length; item += 1) {
+        const value = condition.values[item];
+        if (value === undefined) throw new Error("A condition could not be read.");
+        setAdd(state.excluded, value);
+      }
+    } else if (condition.kind === "overlaps") {
+      state.list = true;
+      append(state.overlaps, condition.values);
+    } else if (condition.kind === "not_overlaps") {
+      state.list = true;
       append(state.strings, condition);
       for (let item = 0; item < condition.values.length; item += 1) {
         const value = condition.values[item];
@@ -499,8 +537,17 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
     if (property === undefined || state === undefined) {
       throw new Error("A condition could not be read.");
     }
-    if (state.text && state.number) return null;
-    if (state.text) {
+    // A string, a number and a list are three types: no value meets conditions of two.
+    if (state.list ? state.text || state.number : state.text && state.number) return null;
+    if (state.list) {
+      const listed = listConditions(work, property, state);
+      if (listed === null) return null;
+      for (let item = 0; item < listed.length; item += 1) {
+        const condition = listed[item];
+        if (condition === undefined) throw new Error("A condition could not be read.");
+        append(result, condition);
+      }
+    } else if (state.text) {
       if (state.allowed !== null) {
         const values: string[] = [];
         // A Set keeps insertion order; read it through the conditions of the property instead
@@ -529,6 +576,98 @@ function canonical(conditions: readonly FilterCondition[]): FilterCondition[] | 
     }
   }
   return result;
+}
+
+/**
+ * The list conditions of one property: its `overlaps` conditions, each of which must hold, then
+ * one `not_overlaps` with the union of the excluded values. Two lists that each overlap the list
+ * do not make an overlap with their intersection, so the `overlaps` conditions stay apart. Sound
+ * reductions only:
+ * - An `overlaps` loses the excluded values: with no excluded value in the list, a shared value
+ *   is one of the others. If none is left, no list meets the conditions: null.
+ * - An `overlaps` whose values contain all values of another is dropped: an overlap with the
+ *   smaller list is an overlap with the larger one.
+ * The subset tests read the values of both lists; they are charged.
+ */
+function listConditions(
+  work: Work,
+  property: string,
+  state: PropertyState,
+): FilterCondition[] | null {
+  const reduced: string[][] = [];
+  for (let index = 0; index < state.overlaps.length; index += 1) {
+    const values = state.overlaps[index];
+    if (values === undefined) throw new Error("A condition could not be read.");
+    const kept: string[] = [];
+    const seen = newSet<string>();
+    for (let item = 0; item < values.length; item += 1) {
+      const value = values[item];
+      if (value === undefined) throw new Error("A condition could not be read.");
+      if (setHas(seen, value) || setHas(state.excluded, value)) continue;
+      setAdd(seen, value);
+      append(kept, value);
+    }
+    if (kept.length === 0) return null;
+    append(reduced, kept);
+  }
+  // Shorter lists first, so a list is tested only against lists that can be its subset.
+  const bySize = sorted(reduced, (left, right) => left.length - right.length);
+  const result: FilterCondition[] = [];
+  const smaller: string[][] = [];
+  for (let index = 0; index < bySize.length; index += 1) {
+    const values = bySize[index];
+    if (values === undefined) throw new Error("A condition could not be read.");
+    if (smaller.length > 0 && containsOneOf(work, values, smaller)) continue;
+    append(smaller, values);
+    append(result, { property, kind: "overlaps", values: inOrder(values) });
+  }
+  const excluded: string[] = [];
+  collectKind(state.strings, "not_overlaps", excluded);
+  if (excluded.length > 0) {
+    append(result, { property, kind: "not_overlaps", values: inOrder(excluded) });
+  }
+  return result;
+}
+
+/** True if `values` holds every value of one of the lists. Charges the values it reads. */
+function containsOneOf(work: Work, values: readonly string[], lists: readonly string[][]): boolean {
+  charge(work, valuesWork(values));
+  const present = newSet<string>();
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index];
+    if (value !== undefined) setAdd(present, value);
+  }
+  for (let index = 0; index < lists.length; index += 1) {
+    const list = lists[index];
+    if (list === undefined) throw new Error("A condition could not be read.");
+    charge(work, valuesWork(list));
+    let subset = true;
+    for (let item = 0; item < list.length && subset; item += 1) {
+      const value = list[item];
+      subset = value !== undefined && setHas(present, value);
+    }
+    if (subset) return true;
+  }
+  return false;
+}
+
+/** The values of the conditions of one kind, each once, in input order. */
+function collectKind(
+  conditions: readonly FilterCondition[],
+  kind: ValueCondition["kind"],
+  values: string[],
+): void {
+  const seen = newSet<string>();
+  for (let index = 0; index < conditions.length; index += 1) {
+    const condition = conditions[index];
+    if (condition === undefined || condition.kind !== kind) continue;
+    for (let item = 0; item < condition.values.length; item += 1) {
+      const value = condition.values[item];
+      if (value === undefined || setHas(seen, value)) continue;
+      setAdd(seen, value);
+      append(values, value);
+    }
+  }
 }
 
 function finiteOrNull(value: number | null): boolean {
@@ -567,7 +706,7 @@ interface TermSet {
   conditions: number;
   /** Full key of each entry, to drop repeats. */
   readonly keys: KeyNode;
-  /** Entries with exactly one `in` condition, by the key of everything else. */
+  /** Entries with exactly one `in` or `overlaps` condition, by the key of everything else. */
   readonly merges: KeyNode;
 }
 
@@ -620,9 +759,10 @@ function hasEmpty(set: TermSet): boolean {
 }
 
 /**
- * Adds an entry. Two entries that each have exactly one `in` condition and differ only in its
- * values become one entry with the union of the values: (R and x in A) or (R and x in B) is R and
- * x in A or B. Entries with two or more `in` conditions are only deduplicated.
+ * Adds an entry. Two entries that each have exactly one `in` or `overlaps` condition and differ
+ * only in its values become one entry with the union of the values: (R and x in A) or (R and x in
+ * B) is R and x in A or B, and (R and L overlaps A) or (R and L overlaps B) is R and L overlaps A or
+ * B. Entries with two or more such conditions are only deduplicated.
  * Returns false if the set would hold more than maxFilterMatches entries or more than
  * maxFilterConditions conditions. A later step can still drop entries, so this can give
  * `per_row` where the finished filter would be within the bounds; it never gives a broader one.
@@ -634,7 +774,8 @@ function add(set: TermSet, term: FilterCondition[]): boolean {
   let inAt = -1;
   let inCount = 0;
   for (let index = 0; index < term.length; index += 1) {
-    if (term[index]?.kind === "in") {
+    const kind = term[index]?.kind;
+    if (kind === "in" || kind === "overlaps") {
       inAt = index;
       inCount += 1;
     }
@@ -646,7 +787,13 @@ function add(set: TermSet, term: FilterCondition[]): boolean {
     const target = node.at < 0 ? undefined : set.list[node.at];
     const existing = target?.[inAt];
     const incoming = term[inAt];
-    if (target !== undefined && existing?.kind === "in" && incoming?.kind === "in") {
+    if (
+      target !== undefined &&
+      existing !== undefined &&
+      incoming !== undefined &&
+      (existing.kind === "in" || existing.kind === "overlaps") &&
+      existing.kind === incoming.kind
+    ) {
       charge(set.work, conditionWork(existing) + conditionWork(incoming));
       const values: string[] = [];
       const seen = newSet<string>();
@@ -660,11 +807,7 @@ function add(set: TermSet, term: FilterCondition[]): boolean {
           append(values, value);
         }
       }
-      target[inAt] = {
-        property: existing.property,
-        kind: "in",
-        values: inOrder(values),
-      };
+      target[inAt] = withValues(existing, inOrder(values));
       return true;
     }
     if (!room(set, term)) return false;
@@ -721,17 +864,18 @@ function product(
 function keyOf(term: readonly FilterCondition[], skip: number): string {
   let key = "";
   if (skip >= 0) {
-    // The skipped condition's place and property stay in the key; only its values are left out.
+    // The skipped condition's place, kind and property stay in the key; only its values are left
+    // out.
     const skipped = term[skip];
     if (skipped === undefined) throw new Error("A condition could not be read.");
-    key = `${skip}|${skipped.property.length}:${skipped.property}|`;
+    key = `${skip}|${skipped.kind}|${skipped.property.length}:${skipped.property}|`;
   }
   for (let index = 0; index < term.length; index += 1) {
     if (index === skip) continue;
     const condition = term[index];
     if (condition === undefined) throw new Error("A condition could not be read.");
     key += `${condition.property.length}:${condition.property}${condition.kind}`;
-    if (condition.kind === "in" || condition.kind === "not_in") {
+    if (hasValues(condition)) {
       key += `[${condition.values.length}`;
       for (let item = 0; item < condition.values.length; item += 1) {
         const value = condition.values[item] ?? "";
@@ -752,15 +896,8 @@ function freezeTerm(term: readonly FilterCondition[]): readonly FilterCondition[
   for (let index = 0; index < term.length; index += 1) {
     const condition = term[index];
     if (condition === undefined) throw new Error("A condition could not be read.");
-    if (condition.kind === "in" || condition.kind === "not_in") {
-      append(
-        copy,
-        freeze({
-          property: condition.property,
-          kind: condition.kind,
-          values: freeze(condition.values),
-        }),
-      );
+    if (hasValues(condition)) {
+      append(copy, freeze(withValues(condition, freeze(condition.values))));
     } else {
       append(copy, freeze(condition));
     }
