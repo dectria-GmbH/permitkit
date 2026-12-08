@@ -449,7 +449,9 @@ function compiledDenies(rules: readonly DenyRule[]): readonly DenyRule[] {
   const compiled: DenyRule[] = [];
   for (let index = 0; index < rules.length; index += 1) {
     const rule = rules[index];
-    if (rule === undefined) continue;
+    // An unreadable deny rule is an internal failure, as in decide(): compilePolicy() turns it
+    // into policy_invalid. It is never skipped, because a skipped rule would allow what it denies.
+    if (rule === undefined) throw new TypeError("A deny rule could not be read.");
     if (rule.exemptRoles === undefined) {
       append(compiled, rule);
       continue;
