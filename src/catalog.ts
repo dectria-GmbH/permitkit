@@ -17,8 +17,20 @@ export interface ResourceDefinition {
   readonly actions: readonly string[];
   /** Names of string properties that grants and role assignments may restrict. */
   readonly scopes?: readonly string[];
+  /**
+   * Names of properties whose value is a list of strings. Grants, role assignments, agent grant
+   * entries and deny rules may restrict them like `scopes`; a scope on one matches by overlap.
+   */
+  readonly listScopes?: readonly string[];
   /** Names of numeric properties that grants may cap and approval rules may test. */
   readonly limits?: readonly string[];
+}
+
+interface NormalizedResource {
+  actions: string[];
+  scopes: string[];
+  listScopes?: string[];
+  limits: string[];
 }
 
 export type CatalogDefinition = Readonly<Record<string, ResourceDefinition>>;
@@ -27,6 +39,7 @@ export interface ResourceEntry {
   readonly type: string;
   readonly actions: readonly string[];
   readonly scopes: readonly string[];
+  readonly listScopes: readonly string[];
   readonly limits: readonly string[];
 }
 
@@ -57,7 +70,7 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
   const issues: PolicyIssue[] = [];
   const resources = new Map<string, ResourceEntry>();
   const permissions = new Set<string>();
-  const normalized: Record<string, { actions: string[]; scopes: string[]; limits: string[] }> = {};
+  const normalized: Record<string, NormalizedResource> = {};
 
   for (const type of Object.keys(definition)) {
     const entry = definition[type];
@@ -79,12 +92,18 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
       issues.push(issue(`${type}.actions`, "Every action name must be a string."));
       continue;
     }
+    // A string would spread into one-letter names. scopes and limits keep the 0.2.0 reading.
+    const listScopes: unknown = Object.hasOwn(entry, "listScopes") ? entry.listScopes : undefined;
+    if (listScopes !== undefined && listScopes !== null && !Array.isArray(listScopes)) {
+      issues.push(issue(`${type}.listScopes`, "List scopes must be a list of property names."));
+    }
     const lists = {
       actions: actionNames,
       scopes: [...((Object.hasOwn(entry, "scopes") ? entry.scopes : undefined) ?? [])],
+      listScopes: Array.isArray(listScopes) ? [...(listScopes as readonly string[])] : [],
       limits: [...((Object.hasOwn(entry, "limits") ? entry.limits : undefined) ?? [])],
     };
-    for (const key of ["actions", "scopes", "limits"] as const) {
+    for (const key of ["actions", "scopes", "listScopes", "limits"] as const) {
       const list = lists[key];
       const seen = new Set<string>();
       for (const name of list) {
@@ -100,6 +119,14 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
       if (lists.limits.includes(name)) {
         issues.push(issue(type, `Property ${name} cannot be both a scope and a limit.`));
       }
+      if (lists.listScopes.includes(name)) {
+        issues.push(issue(type, `Property ${name} cannot be both a scope and a list scope.`));
+      }
+    }
+    for (const name of lists.listScopes) {
+      if (lists.limits.includes(name)) {
+        issues.push(issue(type, `Property ${name} cannot be both a list scope and a limit.`));
+      }
     }
     resources.set(
       type,
@@ -107,13 +134,18 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
         type,
         actions: Object.freeze(sorted([...lists.actions], compareText)),
         scopes: Object.freeze(sorted([...lists.scopes], compareText)),
+        listScopes: Object.freeze(sorted([...lists.listScopes], compareText)),
         limits: Object.freeze(sorted([...lists.limits], compareText)),
       }),
     );
     for (const action of lists.actions) permissions.add(`${type}:${action}`);
+    // listScopes is in the digest only where declared, so existing catalogues keep their digest.
     normalized[type] = {
       actions: sorted([...lists.actions], compareText),
       scopes: sorted([...lists.scopes], compareText),
+      ...(lists.listScopes.length > 0
+        ? { listScopes: sorted([...lists.listScopes], compareText) }
+        : {}),
       limits: sorted([...lists.limits], compareText),
     };
   }
@@ -143,6 +175,19 @@ export function defineCatalog(definition: CatalogDefinition): Catalog {
   });
   weakSetAdd(catalogs, catalog);
   return catalog;
+}
+
+/**
+ * The entry of a resource type, or undefined for a type that the catalogue does not list. Runs on
+ * the decision path, so it reads the entries by index.
+ */
+export function resourceEntryOf(catalog: Catalog, type: string): ResourceEntry | undefined {
+  const resources = catalog.resources;
+  for (let index = 0; index < resources.length; index += 1) {
+    const resource = resources[index];
+    if (resource !== undefined && resource.type === type) return resource;
+  }
+  return undefined;
 }
 
 function issue(path: string, message: string): PolicyIssue {

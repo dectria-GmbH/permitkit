@@ -24,6 +24,7 @@ export type {
   AgentGrantEntry,
   RoleAssignment,
   RequestWithoutAction,
+  PropertyValue,
   Scalar,
   Subject,
 } from "./request.js";

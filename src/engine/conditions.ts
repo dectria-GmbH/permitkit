@@ -7,10 +7,23 @@
  * copy captured at load (see intrinsics.ts), and lists are read by index.
  */
 
-import { append, contains, freeze, hasOwn, isFiniteNumber, objectKeys } from "../intrinsics.js";
-import type { Scalar } from "../request.js";
+import {
+  append,
+  contains,
+  freeze,
+  hasOwn,
+  isArray,
+  isFiniteNumber,
+  newSet,
+  objectKeys,
+  setAdd,
+  setHas,
+  weakMapGet,
+  weakMapSet,
+} from "../intrinsics.js";
+import type { PropertyValue } from "../request.js";
 
-export type Properties = Readonly<Record<string, Scalar>> | undefined;
+export type Properties = Readonly<Record<string, PropertyValue>> | undefined;
 
 type ScopeLike =
   | { readonly kind: "all" }
@@ -32,7 +45,12 @@ type WhenLike =
 
 export type ScopeResult =
   | { ok: true }
-  | { ok: false; property: string | null; allowed: readonly string[]; actual: Scalar | undefined };
+  | {
+      ok: false;
+      property: string | null;
+      allowed: readonly string[];
+      actual: PropertyValue | undefined;
+    };
 
 export type LimitResult =
   | { ok: true }
@@ -41,10 +59,10 @@ export type LimitResult =
       property: string | null;
       min: number | null;
       max: number | null;
-      actual: Scalar | undefined;
+      actual: PropertyValue | undefined;
     };
 
-export function ownValue(properties: Properties, name: string): Scalar | undefined {
+export function ownValue(properties: Properties, name: string): PropertyValue | undefined {
   if (properties === undefined || !hasOwn(properties, name)) return undefined;
   return properties[name];
 }
@@ -58,9 +76,46 @@ const unknownScope: ScopeResult = freeze({
 });
 
 /**
+ * The values of a validated list as a Set, built once per list. The validators copy every list,
+ * so one list belongs to one validated request: the deny rules, every grant and every approver
+ * of that request share its Set. Without it, each scope check would compare two lists of up to
+ * 1,000 values pair by pair.
+ */
+const listSets = new WeakMap<readonly string[], Set<string>>();
+
+/** True if the two lists share a value. Walks `allowed` against the Set of `actual`. */
+function overlaps(allowed: readonly string[], actual: readonly string[]): boolean {
+  if (actual.length === 0) return false;
+  let values = weakMapGet(listSets, actual);
+  if (values === undefined) {
+    values = newSet<string>();
+    for (let index = 0; index < actual.length; index += 1) {
+      const value = actual[index];
+      if (value !== undefined) setAdd(values, value);
+    }
+    weakMapSet(listSets, actual, values);
+  }
+  for (let index = 0; index < allowed.length; index += 1) {
+    const value = allowed[index];
+    if (value !== undefined && setHas(values, value)) return true;
+  }
+  return false;
+}
+
+/**
+ * True if a resource value meets the allowed values of a match scope: a string that is one of
+ * them, or a list of strings that shares at least one of them.
+ */
+function inside(allowed: readonly string[], actual: PropertyValue | undefined): boolean {
+  if (typeof actual === "string") return contains(allowed, actual);
+  return isArray(actual) && overlaps(allowed, actual);
+}
+
+/**
  * A scope covers a resource if it is `all`, or if it is `match` and every listed property is
- * present on the resource as a string and is one of the allowed values. A missing property
- * does not match. Any other value covers nothing.
+ * present on the resource as a string that is one of the allowed values, or as a list of
+ * strings that shares at least one of them. A missing property, null or an empty list does not
+ * match. Any other value covers nothing.
  */
 export function scopeCovers(scope: ScopeLike, properties: Properties): ScopeResult {
   const kind = ownKind(scope);
@@ -76,18 +131,17 @@ export function scopeCovers(scope: ScopeLike, properties: Properties): ScopeResu
     if (name === undefined) return unknownScope;
     const allowed = listed[name] ?? [];
     const actual = ownValue(properties, name);
-    if (typeof actual !== "string" || !contains(allowed, actual)) {
-      return { ok: false, property: name, allowed, actual };
-    }
+    if (!inside(allowed, actual)) return { ok: false, property: name, allowed, actual };
   }
   return { ok: true };
 }
 
 /**
  * A deny scope touches a resource if it is `all`, or if it is `match` and no listed property
- * is present as a string outside its listed values. A missing or non-string property counts as
- * inside, so leaving out a property never escapes a deny rule. Any other value touches every
- * resource, so a broken deny scope denies more, never less.
+ * is present as a string outside its listed values or as a non-empty list that shares none of
+ * them. A missing property, null, an empty list or a value of another type counts as inside, so
+ * leaving out a property never escapes a deny rule. Any other value touches every resource, so a
+ * broken deny scope denies more, never less.
  */
 export function scopeTouches(scope: ScopeLike, properties: Properties): boolean {
   if (ownKind(scope) !== "match" || scope.kind !== "match") return true;
@@ -98,7 +152,11 @@ export function scopeTouches(scope: ScopeLike, properties: Properties): boolean 
     if (name === undefined) return true;
     const allowed = listed[name] ?? [];
     const actual = ownValue(properties, name);
-    if (typeof actual === "string" && !contains(allowed, actual)) return false;
+    const outside =
+      typeof actual === "string" || (isArray(actual) && actual.length > 0)
+        ? !inside(allowed, actual)
+        : false;
+    if (outside) return false;
   }
   return true;
 }
@@ -136,12 +194,12 @@ export function limitsHold(limits: LimitsLike, properties: Properties): LimitRes
     const minOk = min === null || typeof min === "number";
     const maxOk = max === null || typeof max === "number";
     if (!minOk || !maxOk || (min === null && max === null)) return unknownLimits;
-    const inside =
+    const within =
       typeof actual === "number" &&
       isFiniteNumber(actual) &&
       (min === null || actual >= min) &&
       (max === null || actual <= max);
-    if (!inside) {
+    if (!within) {
       return { ok: false, property: name, min, max, actual };
     }
   }
@@ -188,10 +246,19 @@ export function ownKind(value: { readonly kind: string }): unknown {
  * - `range`: the property is a finite number from `min` to `max`, both inclusive. `null` is an
  *   open side; at least one side is a number.
  * - `below`: the property is a finite number less than `value`.
+ * - `overlaps`: the property is a list of strings that shares at least one value with `values`.
+ * - `not_overlaps`: the property is a non-empty list of strings that shares no value with
+ *   `values`.
  */
 export type FilterCondition =
   | { readonly property: string; readonly kind: "in"; readonly values: readonly string[] }
   | { readonly property: string; readonly kind: "not_in"; readonly values: readonly string[] }
+  | { readonly property: string; readonly kind: "overlaps"; readonly values: readonly string[] }
+  | {
+      readonly property: string;
+      readonly kind: "not_overlaps";
+      readonly values: readonly string[];
+    }
   | {
       readonly property: string;
       readonly kind: "range";
@@ -205,12 +272,18 @@ export type FilterCondition =
 // scopeTouches, limitsHold or whenApplies needs the same change here. A shape that the
 // validators refuse gets the answer of the function it mirrors, or an error where no filter
 // condition can state that answer; scopeFilter() turns an error into a deny.
+// `lists` names the list properties of the queried resource type. The validators allow a list
+// exactly on these properties and a scalar on every other, so a scope on a list property becomes
+// an overlap condition and a scope on any other property a string condition.
 
 /**
  * Conditions that all hold exactly where scopeCovers(scope, properties) is ok, or null where it
  * covers no resource.
  */
-export function coverConditions(scope: ScopeLike): FilterCondition[] | null {
+export function coverConditions(
+  scope: ScopeLike,
+  lists: readonly string[],
+): FilterCondition[] | null {
   const kind = ownKind(scope);
   if (kind === "all") return [];
   if (kind !== "match" || scope.kind !== "match") return null;
@@ -222,9 +295,10 @@ export function coverConditions(scope: ScopeLike): FilterCondition[] | null {
     const name = names[index];
     if (name === undefined) return null;
     const allowed = listed[name] ?? [];
-    // No string is in an empty list.
+    // No string is in an empty list, and no list overlaps it.
     if (allowed.length === 0) return null;
-    append(conditions, { property: name, kind: "in", values: allowed });
+    const cover = contains(lists, name) ? "overlaps" : "in";
+    append(conditions, { property: name, kind: cover, values: allowed });
   }
   return conditions;
 }
@@ -234,7 +308,10 @@ export function coverConditions(scope: ScopeLike): FilterCondition[] | null {
  * conditions holds, that is where scopeTouches(scope, properties) is false. Null if no resource
  * escapes it.
  */
-export function escapeConditions(scope: ScopeLike): FilterCondition[] | null {
+export function escapeConditions(
+  scope: ScopeLike,
+  lists: readonly string[],
+): FilterCondition[] | null {
   if (ownKind(scope) !== "match" || scope.kind !== "match") return null;
   const listed = scope.properties;
   const names = objectKeys(listed);
@@ -245,7 +322,8 @@ export function escapeConditions(scope: ScopeLike): FilterCondition[] | null {
     const allowed = listed[name] ?? [];
     // Every string is outside an empty list; no filter condition says "is a string".
     if (allowed.length === 0) throw new Error("A deny scope has an empty value list.");
-    append(conditions, { property: name, kind: "not_in", values: allowed });
+    const escape = contains(lists, name) ? "not_overlaps" : "not_in";
+    append(conditions, { property: name, kind: escape, values: allowed });
   }
   return conditions.length === 0 ? null : conditions;
 }

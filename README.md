@@ -149,6 +149,37 @@ decision.rule; // { kind: "grant", role: "support", id: "support-work" }
 may refer to. A permission name is `<resource>:<action>`. `compilePolicy()` rejects any policy
 that names a permission, scope property or limit property that the catalogue does not declare.
 
+#### List properties
+
+Some resources have a set of values instead of one, for example the groups that may see a
+document. Declare such a property in `listScopes`. The resource then passes a list of strings, and
+a scope on that property matches by overlap:
+
+```ts
+const catalog = defineCatalog({
+  document: { actions: ["read"], scopes: ["release"], listScopes: ["audience"] },
+});
+
+decide(policy, {
+  subject: {
+    type: "human",
+    id: "u-1",
+    roles: [{ role: "reader", scope: { kind: "match", properties: { audience: ["g-sales"] } } }],
+    act: null,
+  },
+  action: { name: "read" },
+  resource: { type: "document", id: "d-1", properties: { audience: ["g-sales", "g-all"] } },
+  context: { now: new Date().toISOString() },
+}); // allow: the lists share "g-sales"
+```
+
+A list is valid only on a property in `listScopes` of the resource type, and a property in
+`listScopes` must be a list, `null` or missing; any other mix is `invalid_request`. A grant,
+assignment or agent grant scope covers a list that shares a value with the scope; `[]` covers
+nothing. A deny rule matches unless the list is non-empty and shares no value with the deny
+scope; `[]` counts as inside. See
+[docs/reference.md](docs/reference.md#list-properties-listscopes) for every rule.
+
 ### Policy
 
 A policy document has `schema: 2`, a `version` label, `roles`, `denies`, `approvalRules` and
@@ -533,7 +564,9 @@ For every resource whose request is valid (within the request bounds, see
 [docs/reference.md](docs/reference.md#scope-filters-scopefilter)), the filter admits exactly the
 resources for which `decide()` gives `allow`; rows that would need approval are left out. Grant,
 assignment and agent grant scopes, limits, the deny rules that apply to the subject, and approval
-thresholds all become conditions (`in`, `not_in`, `range`, `below`). Checks that do not depend on
+thresholds all become conditions (`in`, `not_in`, `range`, `below`, and `overlaps` and
+`not_overlaps` on [list properties](#list-properties)). An entry can hold more than one condition on
+the same property, so do not key an entry's conditions by property. Checks that do not depend on
 the resource, such as a pinned policy version or an expired agent grant, give `none` with the
 reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call `decide()` for
 each row instead. Treat any kind you do not know as `per_row`.
