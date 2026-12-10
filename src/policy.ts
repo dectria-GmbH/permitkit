@@ -34,7 +34,7 @@ import {
   weakMapSet,
 } from "./intrinsics.js";
 import { isPermitkitError } from "./errors.js";
-import { invalid, joined, type Issue } from "./validate.js";
+import { bare, invalid, joined, type Issue } from "./validate.js";
 
 export { policySchemaVersion } from "./policy-document.js";
 export type {
@@ -234,7 +234,7 @@ function compileChecked(catalog: Catalog, input: unknown): CompiledPolicy {
     policy,
     freeze({
       roles: lookup(roles, roleList),
-      denies: document.denies,
+      denies: compiledDenies(document.denies),
       approvalRules: lookup(approvalRules, ruleList),
       separationOfDuties: document.separationOfDuties,
     }),
@@ -362,6 +362,7 @@ function checkReferences(catalog: Catalog, document: PolicyDocument): PolicyIssu
       limitsKey: "limits",
     });
     if (deny.roles !== undefined) checkRoles(deny.roles, `${path}.roles`);
+    if (deny.exemptRoles !== undefined) checkRoles(deny.exemptRoles, `${path}.exemptRoles`);
   }
 
   const ruled = newMap<string, string>();
@@ -438,6 +439,36 @@ function schemaText(value: unknown): string {
 }
 
 const uniqueHint = "Give every grant, deny rule and approval rule its own id.";
+
+/**
+ * The deny rules as decisions read them. An exempt role that a rule lists twice exempts once, so
+ * the compiled rule lists each exempt role once, in first-seen order, and scopeFilter() charges it
+ * once. A rule without `exemptRoles` stays the document's object.
+ */
+function compiledDenies(rules: readonly DenyRule[]): readonly DenyRule[] {
+  const compiled: DenyRule[] = [];
+  for (let index = 0; index < rules.length; index += 1) {
+    const rule = rules[index];
+    // An unreadable deny rule is an internal failure, as in decide(): compilePolicy() turns it
+    // into policy_invalid. It is never skipped, because a skipped rule would allow what it denies.
+    if (rule === undefined) throw new TypeError("A deny rule could not be read.");
+    if (rule.exemptRoles === undefined) {
+      append(compiled, rule);
+      continue;
+    }
+    const seen = newSet<string>();
+    const exemptRoles: string[] = [];
+    for (let item = 0; item < rule.exemptRoles.length; item += 1) {
+      const role = rule.exemptRoles[item];
+      if (role === undefined || setHas(seen, role)) continue;
+      setAdd(seen, role);
+      append(exemptRoles, role);
+    }
+    freeze(exemptRoles);
+    append(compiled, freeze(bare({ ...rule, exemptRoles })));
+  }
+  return freeze(compiled);
+}
 
 function deepFreeze(value: unknown): void {
   if (typeof value !== "object" || value === null || isFrozen(value)) return;

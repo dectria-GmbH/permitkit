@@ -83,6 +83,11 @@ export type DenyRule = {
   /** The rule applies only to these subject types. `agent` means an agent acts. Absent: all. */
   subjectTypes?: ("human" | "service" | "agent")[] | undefined;
   /**
+   * The rule does not apply to a subject that holds one of these roles with an assignment whose
+   * scope covers the resource. Absent: no subject is exempt.
+   */
+  exemptRoles?: string[] | undefined;
+  /**
    * The resources the rule applies to. In a match scope, a property that is missing on the
    * resource or is not a string counts as inside, so leaving out a property never escapes it.
    */
@@ -324,10 +329,11 @@ const deny: Check<DenyRule> = (value, path, issues) => {
   const denied = required(value, "permissions", path, issues, permissions);
   const roles = optional(value, "roles", path, issues, identifiers);
   const types = optional(value, "subjectTypes", path, issues, subjectTypes);
+  const exempt = optional(value, "exemptRoles", path, issues, identifiers);
   const where = required(value, "scope", path, issues, scope);
   const known = knownKeys(
     value,
-    ["id", "description", "permissions", "roles", "subjectTypes", "scope"],
+    ["id", "description", "permissions", "roles", "subjectTypes", "exemptRoles", "scope"],
     path,
     issues,
   );
@@ -337,6 +343,7 @@ const deny: Check<DenyRule> = (value, path, issues) => {
     denied === invalid ||
     roles.value === invalid ||
     types.value === invalid ||
+    exempt.value === invalid ||
     where === invalid ||
     !known
   ) {
@@ -348,6 +355,7 @@ const deny: Check<DenyRule> = (value, path, issues) => {
     permissions: denied,
     ...(roles.present ? { roles: roles.value } : {}),
     ...(types.present ? { subjectTypes: types.value } : {}),
+    ...(exempt.present ? { exemptRoles: exempt.value } : {}),
     scope: where,
   });
 };

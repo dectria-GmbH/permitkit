@@ -6,9 +6,11 @@ import {
   scopeTouches,
   whenApplies,
   type LimitResult,
+  type Properties,
   type ScopeResult,
 } from "./engine/conditions.js";
 import { PermitkitError } from "./errors.js";
+import { exemptingRole, ruleTarget, type RuleTarget, type TargetSlot } from "./exemptions.js";
 import { internalsOf, type CompiledPolicy, type DenyRule, type PolicyInternals } from "./policy.js";
 import { reasonHints, type ReasonCode } from "./reasons.js";
 import {
@@ -23,6 +25,7 @@ import { instant } from "./time.js";
 import {
   append,
   contains,
+  freeze,
   isoOf,
   newSet,
   ownDataValue,
@@ -76,7 +79,17 @@ export type TraceStep =
   | { step: "policy_version"; ok: boolean; pinned: string | null; loaded: string }
   | { step: "permission"; ok: boolean; permission: string }
   | { step: "agent_grant"; ok: boolean; reason: ReasonCode | null; grantId: string | null }
-  | { step: "deny_rule"; id: string; matched: boolean }
+  | {
+      step: "deny_rule";
+      id: string;
+      /** True if the rule denies the request. */
+      matched: boolean;
+      /**
+       * Only for a rule with `exemptRoles`: the exempt role that lifted the rule, or null.
+       * Absent for a rule without them.
+       */
+      exemptedBy?: string | null;
+    }
   | { step: "role"; role: string; known: boolean }
   | {
       step: "grant";
@@ -205,12 +218,43 @@ function parseRequestUnguarded(input: unknown): ParsedRequest {
   return { ok: false, issues };
 }
 
+/** What one deny rule does to a request. */
+export interface DenyVerdict {
+  /** True if the rule denies the request. */
+  readonly denies: boolean;
+  /** The exempt role that lifted a rule that would otherwise deny, or null. */
+  readonly exemptedBy: string | null;
+}
+
+const notApplied: DenyVerdict = freeze({ denies: false, exemptedBy: null });
+const applied: DenyVerdict = freeze({ denies: true, exemptedBy: null });
+
 /**
- * True if a deny rule applies to the subject for this permission and resource. Index loops and
- * captured Set methods only: a replaced Array.prototype.some or includes, or a replaced Set
- * method, must not let a request pass a deny rule.
+ * Whether a deny rule denies the subject this permission on a resource with these properties. The
+ * rule denies if it matches and no exempt role of the rule covers the resource. decide(),
+ * scopeFilter() and the approver check of evaluateApprovals() all decide deny rules here. The slot
+ * belongs to this subject and these properties; the first matching rule with exempt roles fills it.
  */
-export function denyRuleMatches(
+export function denyRuleVerdict(
+  rule: DenyRule,
+  permission: string,
+  subject: Subject,
+  properties: Properties,
+  slot: TargetSlot,
+): DenyVerdict {
+  if (!denyRuleMatches(rule, subject, permission, properties)) return notApplied;
+  if (rule.exemptRoles === undefined) return applied;
+  slot.ruleTarget ??= ruleTarget(subject, properties);
+  const exemptedBy = exemptingRole(rule.exemptRoles, slot.ruleTarget);
+  return exemptedBy === null ? applied : { denies: false, exemptedBy };
+}
+
+/**
+ * True if a deny rule matches the subject for this permission and resource, before exempt roles.
+ * Index loops and captured Set methods only: a replaced Array.prototype.some or includes, or a
+ * replaced Set method, must not let a request pass a deny rule.
+ */
+function denyRuleMatches(
   rule: DenyRule,
   subject: Subject,
   permission: string,
@@ -423,6 +467,11 @@ export interface Evaluation {
   /** The reasons of the agent grant checks: the current actor, then the prior actors. */
   agentReasons: { readonly current: ReasonCode | null; readonly prior: ReasonCode | null } | null;
   heldRoles: Set<string> | null;
+  /**
+   * The target of the deny rules, built at the first matching rule with exempt roles and kept for
+   * every permission.
+   */
+  ruleTarget: RuleTarget | null;
 }
 
 /** Builds the evaluation for a validated request. */
@@ -444,6 +493,7 @@ export function evaluationOf(
       (pinnedDigest === null || pinnedDigest === policy.digest),
     agentReasons: null,
     heldRoles: null,
+    ruleTarget: null,
   };
 }
 
@@ -547,9 +597,18 @@ function resourceDecision(
     // An unreadable deny rule is an internal failure: guarded() turns it into the documented
     // deny with reason invalid_request. It is never skipped.
     if (rule === undefined) throw new Error("A deny rule could not be read.");
-    const matched = denyRuleMatches(rule, request.subject, permission, properties);
-    record({ step: "deny_rule", id: rule.id, matched });
-    if (matched) return denial("denied_by_rule", { kind: "deny", id: rule.id });
+    const verdict = denyRuleVerdict(rule, permission, request.subject, properties, evaluation);
+    record(
+      rule.exemptRoles === undefined
+        ? { step: "deny_rule", id: rule.id, matched: verdict.denies }
+        : {
+            step: "deny_rule",
+            id: rule.id,
+            matched: verdict.denies,
+            exemptedBy: verdict.exemptedBy,
+          },
+    );
+    if (verdict.denies) return denial("denied_by_rule", { kind: "deny", id: rule.id });
   }
 
   let matchedGrant: MatchedRule | null = null;

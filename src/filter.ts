@@ -6,7 +6,7 @@
  */
 
 import { compareText } from "./canonical.js";
-import { checkBeforeResource, denyRuleMatches, parseRequest } from "./decide.js";
+import { checkBeforeResource, denyRuleVerdict, parseRequest } from "./decide.js";
 import {
   coverConditions,
   escapeConditions,
@@ -15,6 +15,7 @@ import {
   type FilterCondition,
 } from "./engine/conditions.js";
 import { PermitkitError } from "./errors.js";
+import { assignmentsOf, ruleTarget, type RuleTarget, type TargetSlot } from "./exemptions.js";
 import {
   append,
   contains,
@@ -30,7 +31,7 @@ import {
   sliceText,
   sorted,
 } from "./intrinsics.js";
-import { internalsOf, type CompiledPolicy, type PolicyInternals } from "./policy.js";
+import { internalsOf, type CompiledPolicy, type DenyRule, type PolicyInternals } from "./policy.js";
 import type { ReasonCode } from "./reasons.js";
 import type { AccessRequest } from "./request.js";
 
@@ -199,15 +200,19 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
   let uniform = true;
 
   // Deny rules. The subject part is resource-independent: with no properties, the scope part of
-  // denyRuleMatches holds for every scope.
-  const escapes: FilterCondition[][] = [];
+  // a deny rule holds for every scope, and only an exempt assignment with scope `all` covers, which
+  // lifts the rule for every resource.
+  const target = ruleTarget(subject, undefined);
+  const slot: TargetSlot = { ruleTarget: target };
+  const exemptCovers: Map<object, FilterCondition[] | null> = newMap();
+  const denied: FilterCondition[][][] = [];
   for (let index = 0; index < internal.denies.length; index += 1) {
     const rule = internal.denies[index];
     if (rule === undefined) throw new Error("A deny rule could not be read.");
-    if (!denyRuleMatches(rule, subject, permission, undefined)) continue;
-    const escape = presorted(work, escapeConditions(rule.scope));
-    if (escape === null) return none("denied_by_rule");
-    append(escapes, escape);
+    if (!denyRuleVerdict(rule, permission, subject, undefined, slot).denies) continue;
+    const ways = waysOut(work, rule, target, exemptCovers);
+    if (ways.length === 0) return none("denied_by_rule");
+    append(denied, ways);
     uniform = false;
   }
 
@@ -298,16 +303,11 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
     terms = exempted;
   }
 
-  // Each matching deny rule: the resource must escape its scope through one of its properties.
-  for (let index = 0; index < escapes.length; index += 1) {
-    const escape = escapes[index];
-    if (escape === undefined) throw new Error("A deny rule could not be read.");
-    const ways: FilterCondition[][] = [];
-    for (let item = 0; item < escape.length; item += 1) {
-      const condition = escape[item];
-      if (condition === undefined) throw new Error("A deny rule could not be read.");
-      append(ways, [condition]);
-    }
+  // Each matching deny rule: the resource must escape its scope through one of its properties, or
+  // be covered by an exempt assignment.
+  for (let index = 0; index < denied.length; index += 1) {
+    const ways = denied[index];
+    if (ways === undefined) throw new Error("A deny rule could not be read.");
     const escaped = product(terms, ways);
     if (escaped === tooComplex) return perRow();
     terms = escaped;
@@ -326,6 +326,51 @@ function build(policy: CompiledPolicy, internal: PolicyInternals, query: unknown
   }
   if (count > maxFilterConditions) return perRow();
   return freeze({ kind: "any", matches: freeze(matches), policy: ref });
+}
+
+/**
+ * The ways out of a deny rule that matches the subject: one condition per scope property that
+ * escapes the rule's scope, and the cover conditions of each assignment of an exempt role. A
+ * resource passes the rule exactly where one way holds. Empty if no resource passes it. The cover
+ * conditions of an assignment are built and charged once per call, also if several rules name
+ * its role; each assignment visit costs one unit.
+ */
+function waysOut(
+  work: Work,
+  rule: DenyRule,
+  target: RuleTarget,
+  exemptCovers: Map<object, FilterCondition[] | null>,
+): FilterCondition[][] {
+  const ways: FilterCondition[][] = [];
+  const escape = presorted(work, escapeConditions(rule.scope));
+  if (escape !== null) {
+    for (let index = 0; index < escape.length; index += 1) {
+      const condition = escape[index];
+      if (condition === undefined) throw new Error("A deny rule could not be read.");
+      append(ways, [condition]);
+    }
+  }
+  // compilePolicy() lists each exempt role of a rule once.
+  const exempt = rule.exemptRoles ?? [];
+  for (let index = 0; index < exempt.length; index += 1) {
+    const role = exempt[index];
+    if (role === undefined) throw new Error("A deny rule could not be read.");
+    charge(work, 1);
+    const assignments = assignmentsOf(target, role);
+    for (let item = 0; item < assignments.length; item += 1) {
+      const assignment = assignments[item];
+      if (assignment === undefined) throw new Error("A role assignment could not be read.");
+      charge(work, 1);
+      let cover = mapGet(exemptCovers, assignment);
+      if (cover === undefined) {
+        cover = presorted(work, coverConditions(assignment.scope));
+        mapSet(exemptCovers, assignment, cover);
+      }
+      // A cover of no condition is scope `all`, which lifted the rule before it got here.
+      if (cover !== null && cover.length > 0) append(ways, cover);
+    }
+  }
+  return ways;
 }
 
 /** The conditions of the scope and of the limits of one role grant. */
