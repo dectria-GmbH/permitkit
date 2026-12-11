@@ -840,6 +840,42 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     };
   }
 
+  /**
+   * Deny rules on the scalar property `team`, each with an exempt role that the subject holds in
+   * 255 assignments on the list property `aud`. Each exempt cover is an `overlaps` condition. The
+   * covers differ only in their values, so they merge into one entry, and each merge is charged
+   * for the union so far. With 70 values of 4,096 characters per assignment, the request is near
+   * its bound of 20,000 values.
+   */
+  function denyExemptListCase(rules: number, width: number, length: number, kind: string): Case {
+    const built = compilePolicy(listCatalog, {
+      schema: 2,
+      version: "deny-exempt-list",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g" }] }, e: { grants: [] } },
+      denies: Array.from({ length: rules }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        exemptRoles: ["e"],
+        scope: { kind: "match" as const, properties: { team: ["z"] } },
+      })),
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const valuesOf = (i: number): string[] =>
+      Array.from({ length: width }, (_, j) => `${i}-${j}-`.padEnd(length, "v"));
+    const exempt = Array.from({ length: 255 }, (_, i) => ({
+      role: "e",
+      scope: { kind: "match", properties: { aud: valuesOf(i) } },
+    }));
+    return {
+      label: `${rules} deny rules with an exempt role in 255 assignments of ${width} list values of ${length.toLocaleString("en")} characters`,
+      policy: built,
+      query: assigned([{ role: "r", scope: { kind: "all" } }, ...exempt]),
+      kind,
+      resource: { team: "z", aud: [valuesOf(254)[0] ?? ""] },
+    };
+  }
+
   const cases: Case[] = [
     ...wideCases,
     denyManyCase(true),
@@ -861,6 +897,8 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     threeOverlapsCase(1, 60, "any"),
     threeOverlapsCase(8, 60, "any"),
     threeOverlapsCase(4, 4096, "per_row"),
+    denyExemptListCase(1, 1, 8, "any"),
+    denyExemptListCase(200, 70, 4096, "per_row"),
   ];
 
   it("charges the escapes of deny rules to the work bound", () => {
@@ -1113,14 +1151,15 @@ describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 3
    * resource. The subject holds the 39 other roles in 254 assignments of 60 values each, so each
    * assignment scope must be read once per decision, not once per rule. The budget compares with
    * decide() on the same rules with 40 roles that the subject does not hold: every rule is read,
-   * none matches. Both sides are measured in the same run.
+   * none matches. Both sides are measured in the same run. The list variant scopes the list
+   * property `q` and decides on a resource list of 1,000 values that no exempt scope shares.
    */
   const ratio = 4;
   const slackMs = 20;
   const rounds = 3;
   const exemptNames = Array.from({ length: 40 }, (_, i) => `e${i}`);
   const otherNames = Array.from({ length: 40 }, (_, i) => `n${i}`);
-  const catalog = defineCatalog({ t: { actions: ["read"], scopes: ["p"] } });
+  const catalog = defineCatalog({ t: { actions: ["read"], scopes: ["p"], listScopes: ["q"] } });
   const roles = Object.fromEntries(
     ["r", ...exemptNames, ...otherNames].map((name) => [
       name,
@@ -1159,22 +1198,28 @@ describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 3
   const exempt = policyWith(() => ({ exemptRoles: exemptNames }));
   const baseline = policyWith(() => ({ roles: otherNames }));
   const values = Array.from({ length: 60 }, (_, i) => `x${i}`);
-  const assignments = [
-    { role: "r", scope: { kind: "all" } },
-    ...Array.from({ length: 254 }, (_, i) => ({
-      role: exemptNames[i % 39],
-      scope: { kind: "match", properties: { p: values } },
-    })),
-    { role: "e39", scope: { kind: "all" } },
-  ];
-  const request = {
-    subject: { type: "human", id: "u", roles: assignments, act: null },
+  /** The request on a resource with this value of `property`. */
+  const requestOn = (property: string, value: PropertyValue) => ({
+    subject: {
+      type: "human",
+      id: "u",
+      roles: [
+        { role: "r", scope: { kind: "all" } },
+        ...Array.from({ length: 254 }, (_, i) => ({
+          role: exemptNames[i % 39],
+          scope: { kind: "match", properties: { [property]: values } },
+        })),
+        { role: "e39", scope: { kind: "all" } },
+      ],
+      act: null,
+    },
     action: { name: "read" },
-    resource: { type: "t", id: "r1", properties: { p: "y" } },
+    resource: { type: "t", id: "r1", properties: { [property]: value } },
     context: { now: "2026-01-15T10:00:00.000Z" },
-  };
+  });
 
-  it("reads each exempt assignment once per decision", () => {
+  /** The CPU time of decide() with the exempt roles and of the baseline, measured in one run. */
+  function cpuTimes(request: object): { exemptMs: number; baselineMs: number } {
     expect(decide(exempt, request)).toMatchObject({ outcome: "allow" });
     expect(decide(baseline, request)).toMatchObject({ outcome: "allow" });
     let exemptMs = Infinity;
@@ -1183,6 +1228,20 @@ describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 3
       baselineMs = Math.min(baselineMs, timed(() => decide(baseline, request)).ms);
       exemptMs = Math.min(exemptMs, timed(() => decide(exempt, request)).ms);
     }
+    return { exemptMs, baselineMs };
+  }
+
+  it("reads each exempt assignment once per decision", () => {
+    const { exemptMs, baselineMs } = cpuTimes(requestOn("p", "y"));
+    expect(
+      exemptMs,
+      `exempt roles ${exemptMs.toFixed(1)} ms, baseline ${baselineMs.toFixed(1)} ms of CPU`,
+    ).toBeLessThanOrEqual(ratio * baselineMs + slackMs);
+  });
+
+  it("reads each exempt assignment on a list property once per decision", () => {
+    const resourceList = Array.from({ length: 1000 }, (_, i) => `y${i}`);
+    const { exemptMs, baselineMs } = cpuTimes(requestOn("q", resourceList));
     expect(
       exemptMs,
       `exempt roles ${exemptMs.toFixed(1)} ms, baseline ${baselineMs.toFixed(1)} ms of CPU`,
