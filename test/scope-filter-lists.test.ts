@@ -9,6 +9,7 @@ import {
   compilePolicy,
   decide,
   defineCatalog,
+  explain,
   scopeFilter,
   type FilterCondition,
   type Limits,
@@ -18,6 +19,7 @@ import {
   type ScopeFilter,
   type ScopeFilterQuery,
   type Subject,
+  type TraceStep,
 } from "../src/index.js";
 
 const catalog = defineCatalog({
@@ -313,6 +315,135 @@ describe("scopeFilter() on list properties against decide()", { timeout: 600_000
     }).toEqual({ any: true, overlaps: true, notOverlaps: true, twoOverlaps: true, admitted: true });
   });
 });
+
+/**
+ * The policies of policyArb with exempt roles on some deny rules, and a role `x` that holds no
+ * grants and only lifts deny rules.
+ */
+const exemptPolicyArb: fc.Arbitrary<PolicyInput> = fc
+  .tuple(
+    policyArb,
+    fc.array(fc.option(subsetOf([...roleNames, "x"]), { nil: undefined, freq: 3 }), {
+      minLength: 3,
+      maxLength: 3,
+    }),
+  )
+  .map(([input, exempt]) => ({
+    ...input,
+    roles: { ...input.roles, x: { grants: [] } },
+    denies: input.denies.map((deny, index) => {
+      const exemptRoles = exempt[index];
+      return exemptRoles === undefined ? deny : { ...deny, exemptRoles };
+    }),
+  }));
+
+/** A match scope on the list property alone: an assignment with it covers only by overlap. */
+const listOnlyScopeArb: fc.Arbitrary<Scope> = subsetOf(["g1", "g2", "g3", "g4"]).map(
+  (values): Scope => ({ kind: "match", properties: { aud: values } }),
+);
+
+/** The queries of queryArb with up to two assignments of the role `x`. */
+const exemptQueryArb: fc.Arbitrary<ScopeFilterQuery> = fc
+  .tuple(
+    queryArb,
+    fc.array(fc.record({ role: fc.constant("x"), scope: fc.oneof(scopeArb, listOnlyScopeArb) }), {
+      maxLength: 2,
+    }),
+  )
+  .map(([query, extra]) => ({
+    ...query,
+    subject: { ...query.subject, roles: [...query.subject.roles, ...extra] },
+  }));
+
+/** The policy without the exemptRoles of its deny rules. */
+function withoutExemptions(input: PolicyInput): PolicyInput {
+  return {
+    ...input,
+    denies: input.denies.map((deny) => {
+      const copy = { ...deny };
+      delete copy.exemptRoles;
+      return copy;
+    }),
+  };
+}
+
+type DenyStep = Extract<TraceStep, { step: "deny_rule" }>;
+
+/** True if every assignment of the role scopes the list property, so it covers only by overlap. */
+function coversOnlyByList(subject: Subject, role: string): boolean {
+  const held = subject.roles.filter((assignment) => assignment.role === role);
+  return (
+    held.length > 0 &&
+    held.every(
+      (assignment) =>
+        assignment.scope.kind === "match" && Object.hasOwn(assignment.scope.properties, "aud"),
+    )
+  );
+}
+
+describe(
+  "scopeFilter() and explain() on list properties with exempt roles",
+  { timeout: 600_000 },
+  () => {
+    it("admits exactly the resources that decide() allows, and explain() names the exempt role", () => {
+      const seen = { any: 0, admitted: 0, lifted: 0, liftedByList: 0 };
+      fc.assert(
+        fc.property(exemptPolicyArb, exemptQueryArb, (input, query) => {
+          const policy = compilePolicy(catalog, input);
+          const strict = compilePolicy(catalog, withoutExemptions(input));
+          const filter = scopeFilter(policy, query);
+          expect(shapeProblems(filter)).toEqual([]);
+          if (filter.kind === "per_row") return;
+          if (filter.kind === "any") seen.any += 1;
+          const exempt = new Set(
+            input.denies.filter((deny) => deny.exemptRoles !== undefined).map((deny) => deny.id),
+          );
+          for (const properties of resources) {
+            const request = requestFor(query, properties);
+            const decision = decide(policy, request);
+            expect(decision.reason).not.toBe("invalid_request");
+            const inFilter = admits(filter, properties);
+            if (inFilter) seen.admitted += 1;
+            if (inFilter !== decision.allowed) {
+              throw new Error(
+                `filter ${inFilter ? "admits" : "rejects"} ${JSON.stringify(properties)}, decide gives ${decision.outcome} (${decision.reason}); filter ${JSON.stringify(filter)}`,
+              );
+            }
+            const explanation = explain(policy, request);
+            expect(explanation.decision).toMatchObject({
+              outcome: decision.outcome,
+              reason: decision.reason,
+            });
+            const steps = explanation.steps.filter(
+              (step): step is DenyStep => step.step === "deny_rule",
+            );
+            for (const step of steps) expect("exemptedBy" in step).toBe(exempt.has(step.id));
+            if (!decision.allowed || decide(strict, request).allowed) continue;
+            seen.lifted += 1;
+            const exemptedBy = steps.find(
+              (step) => typeof step.exemptedBy === "string",
+            )?.exemptedBy;
+            if (exemptedBy === undefined || exemptedBy === null) {
+              throw new Error(
+                `explain() names no exempt role for a lifted rule: ${JSON.stringify(steps)}`,
+              );
+            }
+            if (coversOnlyByList(query.subject, exemptedBy)) seen.liftedByList += 1;
+          }
+        }),
+        { numRuns: 300 },
+      );
+      // Controls: an exemption allows some resources, and some of them only through an exempt
+      // assignment that scopes the list property, so it covers only by overlap.
+      expect({
+        any: seen.any > 30,
+        admitted: seen.admitted > 500,
+        lifted: seen.lifted > 50,
+        liftedByList: seen.liftedByList > 20,
+      }).toEqual({ any: true, admitted: true, lifted: true, liftedByList: true });
+    });
+  },
+);
 
 function queryOf(...scopes: Scope[]): ScopeFilterQuery {
   return {
