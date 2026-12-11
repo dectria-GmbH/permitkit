@@ -528,12 +528,13 @@ Validation, before the request digest (so `invalid_request` keeps `requestDigest
 
 Matching:
 
-| Element                              | Rule on a list property                                                                                                            |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Grant, assignment, agent grant scope | Covers if the property is a list and shares at least one value with the scope's list. Missing, `null` or `[]` covers nothing.      |
-| Deny rule scope                      | Matches unless the property is a non-empty list that shares no value with the deny list. Missing, `null` or `[]` counts as inside. |
-| Approval `eligibleApprovers: roles`  | Uses the assignment rule above.                                                                                                    |
-| Limits and approval `threshold`      | Not allowed on a list property: they name `limits` only.                                                                           |
+| Element                                   | Rule on a list property                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Grant, assignment, agent grant scope      | Covers if the property is a list and shares at least one value with the scope's list. Missing, `null` or `[]` covers nothing.      |
+| Deny rule scope                           | Matches unless the property is a non-empty list that shares no value with the deny list. Missing, `null` or `[]` counts as inside. |
+| Approval `eligibleApprovers: roles`       | Uses the assignment rule above.                                                                                                    |
+| Assignment of a deny rule's `exemptRoles` | Uses the assignment rule above: the rule is lifted where the assignment scope shares a value with the list.                        |
+| Limits and approval `threshold`           | Not allowed on a list property: they name `limits` only.                                                                           |
 
 The empty list counts as inside a deny scope on purpose. A failed join or an unmapped column also
 gives an empty list, and leaving out a value never escapes a deny rule.
@@ -544,6 +545,41 @@ A list that does not overlap gives `scope_mismatch`, as a string outside the sco
 
 Cost: `decide()` builds a set of each list once per list and reuses it for every scope check, so
 the cost of a decision stays linear in the size of the request plus the scope values that it reads.
+
+## Exempt roles on deny rules (`exemptRoles`)
+
+A deny rule can list `exemptRoles`: a non-empty list of role names that the policy defines
+(`policy_invalid` otherwise). The rule does not apply to a subject that holds one of these roles
+with an assignment whose scope covers the resource. The role name alone is not enough: an
+assignment for one part of the resources lifts the rule only there. An exemption grants nothing.
+The request still needs a grant, the agent grant, the approval and the separation of duties.
+
+- Repeated names are allowed. `compilePolicy()` uses each name once; the policy document and its
+  digest keep the list as written.
+- When an agent acts, the exemption reads the principal's assignments. To keep agents out, add a
+  deny rule with `subjectTypes: ["agent"]` and no `exemptRoles`.
+- Approvers use the same rule. An approver whose exempt assignment does not cover the resource is
+  rejected with `approver_denied_by_rule`. An exempt role does not make an approver eligible.
+- `explain()`: a `deny_rule` step of a rule with `exemptRoles` has the field `exemptedBy`: the
+  exempt role that lifted the rule, or `null`. A step of a rule without `exemptRoles` has no
+  `exemptedBy` field, so a policy without `exemptRoles` gives the same output as before the key
+  existed.
+- `scopeFilter()`: the cover of each exempt assignment is one more way out of the rule, next to the
+  escapes of its scope (see [Scope filters](#scope-filters-scopefilter)).
+
+On a [list property](#list-properties-listscopes), an exempt assignment covers a resource whose
+list shares at least one value with the assignment scope, as a grant scope does. A missing
+property, `null` or `[]` is not covered. In `scopeFilter()`, the cover of an exempt assignment on a
+list property is an `overlaps` condition, and on any other property an `in` condition.
+
+```ts
+// catalogue: document: { scopes: ["release"], listScopes: ["audience"] }
+// deny rule: { scope: { kind: "match", properties: { release: ["draft"] } }, exemptRoles: ["preview"] }
+// subject.roles: [..., { role: "preview", scope: { kind: "match", properties: { audience: ["g1"] } } }]
+// decide(): allow on { release: "draft", audience: ["g2", "g1"] }, denied_by_rule on ["g3"] and []
+// scopeFilter() for read: [[{ property: "audience", kind: "overlaps", values: ["g1"] }],
+//                          [{ property: "release", kind: "not_in", values: ["draft"] }]]
+```
 
 ## Size bounds
 

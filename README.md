@@ -248,7 +248,10 @@ An exempt role only lifts the rule; a subject still needs a grant that covers th
 name alone is not enough: a `preview` assignment for one audience lifts the rule only for
 documents in that audience. When an agent acts, the exemption reads the principal's assignments;
 to keep agents out, add a deny rule with `subjectTypes: ["agent"]` and no `exemptRoles`. The
-exemption also holds for approvers (`approver_denied_by_rule`).
+exemption also holds for approvers (`approver_denied_by_rule`). An exempt assignment on a
+[list property](#list-properties) covers by overlap, as a grant scope does: a `preview` assignment
+for `audience: ["g-sales"]` lifts the rule for a document whose `audience` list holds `"g-sales"`.
+`explain()` names the exempt role that lifted a rule in `exemptedBy`.
 
 ### Subjects and agents
 
@@ -587,11 +590,12 @@ For every resource whose request is valid (within the request bounds, see
 resources for which `decide()` gives `allow`; rows that would need approval are left out. Grant,
 assignment and agent grant scopes, limits, the deny rules that apply to the subject, and approval
 thresholds all become conditions (`in`, `not_in`, `range`, `below`, and `overlaps` and
-`not_overlaps` on [list properties](#list-properties)). An entry can hold more than one condition on
-the same property, so do not key an entry's conditions by property. Checks that do not depend on
-the resource, such as a pinned policy version or an expired agent grant, give `none` with the
-reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call `decide()` for
-each row instead. Treat any kind you do not know as `per_row`.
+`not_overlaps` on [list properties](#list-properties)). An assignment of a deny rule's `exemptRoles`
+gives one more way out of that rule: `in`, or `overlaps` on a list property. An entry can hold more
+than one condition on the same property, so do not key an entry's conditions by property. Checks
+that do not depend on the resource, such as a pinned policy version or an expired agent grant, give
+`none` with the reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call
+`decide()` for each row instead. Treat any kind you do not know as `per_row`.
 
 If you add your own conditions, wrap the OR of the entries in parentheses, for example
 `WHERE tenant_id = $1 AND (e1 OR e2)`. Without them `AND` binds tighter than `OR`, and the rows of
