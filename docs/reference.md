@@ -577,8 +577,8 @@ list property is an `overlaps` condition, and on any other property an `in` cond
 // deny rule: { scope: { kind: "match", properties: { release: ["draft"] } }, exemptRoles: ["preview"] }
 // subject.roles: [..., { role: "preview", scope: { kind: "match", properties: { audience: ["g1"] } } }]
 // decide(): allow on { release: "draft", audience: ["g2", "g1"] }, denied_by_rule on ["g3"] and []
-// scopeFilter() for read: [[{ property: "audience", kind: "overlaps", values: ["g1"] }],
-//                          [{ property: "release", kind: "not_in", values: ["draft"] }]]
+// scopeFilter() for read: [[{ property: "release", kind: "not_in", values: ["draft"] }],
+//                          [{ property: "audience", kind: "overlaps", values: ["g1"] }]]
 ```
 
 ## Size bounds
