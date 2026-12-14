@@ -1,5 +1,6 @@
 import { boundedSnapshot, requestBounds } from "./bounds.js";
-import { digest } from "./canonical.js";
+import { compareText, digest } from "./canonical.js";
+import type { Catalog } from "./catalog.js";
 import {
   limitsHold,
   scopeCovers,
@@ -13,25 +14,31 @@ import { internalsOf, type CompiledPolicy, type DenyRule, type PolicyInternals }
 import { reasonHints, type ReasonCode } from "./reasons.js";
 import {
   accessRequest,
+  requestChecksOf,
   type AccessRequest,
   type Actor,
+  type PropertyValue,
   type RequestWithoutAction,
-  type Scalar,
   type Subject,
 } from "./request.js";
 import { instant } from "./time.js";
 import {
   append,
+  bareObject,
   contains,
+  defineData,
+  isArray,
   isoOf,
   newSet,
+  objectKeys,
   ownDataValue,
   setAdd,
   setHas,
+  sorted,
   weakMapGet,
   weakMapSet,
 } from "./intrinsics.js";
-import { invalid, joined, type Issue } from "./validate.js";
+import { invalid, joined, type Check, type Issue } from "./validate.js";
 
 export type Outcome = "allow" | "deny" | "approval_required";
 
@@ -167,7 +174,7 @@ export function requestDigest(policy: CompiledPolicy, request: unknown): string 
       "requestDigest() needs a policy from compilePolicy().",
     );
   }
-  const parsed = parseRequest(request);
+  const parsed = parseRequestFor(policy.catalog, request);
   if (!parsed.ok) {
     throw new PermitkitError("request_invalid", "requestDigest() needs a valid request.");
   }
@@ -181,21 +188,38 @@ export function requestDigest(policy: CompiledPolicy, request: unknown): string 
 export type ParsedRequest =
   { ok: true; request: AccessRequest } | { ok: false; issues: { path: string; message: string }[] };
 
-/** Size guard plus validation. Never throws, also not for hostile getters or proxies. */
+/**
+ * Size guard plus validation. Never throws, also not for hostile getters or proxies. Without a
+ * catalogue, no resource property may hold a list.
+ */
 export function parseRequest(input: unknown): ParsedRequest {
+  return parseWith(accessRequest, input);
+}
+
+/**
+ * parseRequest() with the list properties of a catalogue: a property holds a list exactly where
+ * the catalogue declares it in `listScopes` of the resource type. Every entry point with a policy
+ * parses through this. Not part of the public API.
+ */
+export function parseRequestFor(catalog: Catalog, input: unknown): ParsedRequest {
+  return parseWith(requestChecksOf(catalog).accessRequest, input);
+}
+
+/** Size guard plus a request validator. Never throws. Not part of the public API. */
+export function parseWith(check: Check<AccessRequest>, input: unknown): ParsedRequest {
   try {
-    return parseRequestUnguarded(input);
+    return parseRequestUnguarded(check, input);
   } catch {
     // Polluted built-in prototypes can break array methods used below. Built without them.
     return { ok: false, issues: [{ path: "", message: "The input could not be validated." }] };
   }
 }
 
-function parseRequestUnguarded(input: unknown): ParsedRequest {
+function parseRequestUnguarded(check: Check<AccessRequest>, input: unknown): ParsedRequest {
   const snapshot = boundedSnapshot(input, requestBounds);
   if (snapshot === undefined) return { ok: false, issues: [{ path: "", message: oversized }] };
   const found: Issue[] = [];
-  const request = accessRequest(snapshot, null, found);
+  const request = check(snapshot, null, found);
   if (request !== invalid) return { ok: true, request };
   const issues: { path: string; message: string }[] = [];
   for (let index = 0; index < found.length; index += 1) {
@@ -214,7 +238,7 @@ export function denyRuleMatches(
   rule: DenyRule,
   subject: Subject,
   permission: string,
-  properties: Readonly<Record<string, Scalar>> | undefined,
+  properties: Readonly<Record<string, PropertyValue>> | undefined,
 ): boolean {
   if (!contains(rule.permissions, permission) || !scopeTouches(rule.scope, properties)) {
     return false;
@@ -289,10 +313,55 @@ function digestOfRequest(policy: CompiledPolicy, request: AccessRequest): string
     resource: {
       type: request.resource.type,
       id: request.resource.id ?? null,
-      properties: request.resource.properties ?? {},
+      properties: digestProperties(request.resource.properties ?? {}),
     },
     requestedAt: utc(request.context.now),
   });
+}
+
+/**
+ * The properties as the request digest reads them: each list sorted by code unit, without
+ * repeats, because the order of a list has no meaning. An application that reads a list from a
+ * join table without an order gets the same digest on every call. Properties without a list are
+ * returned as they are, so their digest is unchanged.
+ */
+function digestProperties(
+  properties: Readonly<Record<string, PropertyValue>>,
+): Readonly<Record<string, PropertyValue>> {
+  const names = objectKeys(properties);
+  let result: Record<string, PropertyValue> | undefined;
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name === undefined) continue;
+    const value = properties[name];
+    if (!isArray(value)) continue;
+    result ??= copyOf(properties, names);
+    defineData(result, name, distinctSorted(value));
+  }
+  return result ?? properties;
+}
+
+function copyOf(
+  properties: Readonly<Record<string, PropertyValue>>,
+  names: readonly string[],
+): Record<string, PropertyValue> {
+  const copy = bareObject<Record<string, PropertyValue>>();
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (name !== undefined) defineData(copy, name, properties[name]);
+  }
+  return copy;
+}
+
+/** The values sorted by code unit, each once. */
+function distinctSorted(values: readonly string[]): string[] {
+  const order = sorted(values, compareText);
+  const result: string[] = [];
+  for (let index = 0; index < order.length; index += 1) {
+    const value = order[index];
+    if (value !== undefined && (index === 0 || value !== order[index - 1])) append(result, value);
+  }
+  return result;
 }
 
 function utc(value: string): string {
@@ -351,7 +420,8 @@ function run(
     if (trace !== undefined) append(trace, step);
   };
 
-  const first = checkBeforeResource(internal, policy, parseRequest(input), record, withDigest);
+  const parsed = parseRequestFor(policy.catalog, input);
+  const first = checkBeforeResource(internal, policy, parsed, record, withDigest);
   requestDigestValue = first.requestDigest;
   if (!first.ok) return decisionOf(first.verdict);
   return decisionOf(resourceDecision(first.evaluation, first.permission, record));

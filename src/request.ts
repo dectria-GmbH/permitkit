@@ -4,6 +4,8 @@
  * `test/zod-verdicts.test.ts`.
  */
 
+import { resourceEntryOf, type Catalog } from "./catalog.js";
+import { contains, isArray, weakMapGet, weakMapSet } from "./intrinsics.js";
 import { limits, scope, type Limits, type Scope } from "./policy-document.js";
 import { requestTime, timestamp } from "./time.js";
 import {
@@ -83,13 +85,19 @@ export type Subject = {
 
 export type Scalar = string | number | boolean | null;
 
+/**
+ * A resource property value: a scalar, or a list of strings on a property that the catalogue
+ * declares in `listScopes` of the resource type.
+ */
+export type PropertyValue = Scalar | readonly string[];
+
 export type AccessRequest = {
   subject: Subject;
   action: { name: string };
   resource: {
     type: string;
     id?: string | undefined;
-    properties?: Record<string, Scalar> | undefined;
+    properties?: Record<string, PropertyValue> | undefined;
   };
   context: {
     /** Evaluation time. permitkit never reads the clock, so decisions are reproducible. */
@@ -228,24 +236,62 @@ export const action: Check<AccessRequest["action"]> = (value, path, issues) => {
   return actionName === invalid || !known ? invalid : bare({ name: actionName });
 };
 
-/** A `__proto__` key is checked and then left out, as before. See the input rules in README. */
-const properties = dictionary(scalar, { dropProtoKey: true });
+/**
+ * The properties of a resource type that may hold a list of strings: the names, or `any` for
+ * every property. A validator that knows no catalogue allows no list.
+ */
+type ListProperties = (type: string) => readonly string[] | "any";
 
-const resource: Check<AccessRequest["resource"]> = (value, path, issues) => {
-  if (!isObject(value)) return fail(issues, path, "Expected a resource object.");
-  const type = required(value, "type", path, issues, name);
-  const resourceId = optional(value, "id", path, issues, id);
-  const props = optional(value, "properties", path, issues, properties);
-  const known = knownKeys(value, ["type", "id", "properties"], path, issues);
-  if (type === invalid || resourceId.value === invalid || props.value === invalid || !known) {
-    return invalid;
-  }
-  return bare({
-    type,
-    ...(resourceId.present ? { id: resourceId.value } : {}),
-    ...(props.present ? { properties: props.value } : {}),
-  });
-};
+const noLists: ListProperties = () => [];
+
+/** A list value: 0 to 1,000 strings within the scalar length bound. Repeats are allowed. */
+const stringList = list(scalarText, { max: 1000 });
+
+/**
+ * A property value where some properties hold lists. A list property holds a list or null;
+ * every other property holds a scalar. With `any`, every property may hold either.
+ */
+function propertyValue(lists: readonly string[] | "any"): Check<PropertyValue> {
+  return (value, path, issues) => {
+    // The dictionary checks each value at the path of its key.
+    const key = path === null ? undefined : path.key;
+    if (lists === "any")
+      return isArray(value) ? stringList(value, path, issues) : scalar(value, path, issues);
+    if (typeof key !== "string" || !contains(lists, key)) return scalar(value, path, issues);
+    if (value === null) return null;
+    if (isArray(value)) return stringList(value, path, issues);
+    return fail(issues, path, "Use a list of strings or null: the catalogue declares a list.");
+  };
+}
+
+/** A `__proto__` key is checked and then left out, as before. See the input rules in README. */
+const scalarProperties = dictionary(scalar, { dropProtoKey: true });
+
+function propertiesOf(lists: readonly string[] | "any"): Check<Record<string, PropertyValue>> {
+  // A type without list properties keeps the scalar check unchanged.
+  if (lists !== "any" && lists.length === 0) return scalarProperties;
+  return dictionary(propertyValue(lists), { dropProtoKey: true });
+}
+
+function resourceWith(listsOf: ListProperties): Check<AccessRequest["resource"]> {
+  return (value, path, issues) => {
+    if (!isObject(value)) return fail(issues, path, "Expected a resource object.");
+    const type = required(value, "type", path, issues, name);
+    const resourceId = optional(value, "id", path, issues, id);
+    // The list properties depend on the type; an invalid type allows no list.
+    const properties = propertiesOf(type === invalid ? [] : listsOf(type));
+    const props = optional(value, "properties", path, issues, properties);
+    const known = knownKeys(value, ["type", "id", "properties"], path, issues);
+    if (type === invalid || resourceId.value === invalid || props.value === invalid || !known) {
+      return invalid;
+    }
+    return bare({
+      type,
+      ...(resourceId.present ? { id: resourceId.value } : {}),
+      ...(props.present ? { properties: props.value } : {}),
+    });
+  };
+}
 
 const digestPin = text({
   pattern: /^[0-9a-f]{64}$/,
@@ -279,26 +325,29 @@ function actorDepth(request: Pick<AccessRequest, "subject">): number {
  * Validates an access request as the size guard copied it. The actor depth limit runs last, and
  * only on an otherwise valid request.
  */
-export const accessRequest: Check<AccessRequest> = (value, path, issues) => {
-  if (!isObject(value)) return fail(issues, path, "Expected a request object.");
-  const who = required(value, "subject", path, issues, subject);
-  const what = required(value, "action", path, issues, action);
-  const on = required(value, "resource", path, issues, resource);
-  const when = required(value, "context", path, issues, context);
-  const known = knownKeys(value, ["subject", "action", "resource", "context"], path, issues);
-  if (who === invalid || what === invalid || on === invalid || when === invalid || !known) {
-    return invalid;
-  }
-  const request = bare({ subject: who, action: what, resource: on, context: when });
-  if (actorDepth(request) > maxActorDepth) {
-    return fail(
-      issues,
-      at(at(path, "subject"), "act"),
-      `The actor chain is deeper than ${maxActorDepth}.`,
-    );
-  }
-  return request;
-};
+function accessRequestWith(listsOf: ListProperties): Check<AccessRequest> {
+  const resource = resourceWith(listsOf);
+  return (value, path, issues) => {
+    if (!isObject(value)) return fail(issues, path, "Expected a request object.");
+    const who = required(value, "subject", path, issues, subject);
+    const what = required(value, "action", path, issues, action);
+    const on = required(value, "resource", path, issues, resource);
+    const when = required(value, "context", path, issues, context);
+    const known = knownKeys(value, ["subject", "action", "resource", "context"], path, issues);
+    if (who === invalid || what === invalid || on === invalid || when === invalid || !known) {
+      return invalid;
+    }
+    const request = bare({ subject: who, action: what, resource: on, context: when });
+    if (actorDepth(request) > maxActorDepth) {
+      return fail(
+        issues,
+        at(at(path, "subject"), "act"),
+        `The actor chain is deeper than ${maxActorDepth}.`,
+      );
+    }
+    return request;
+  };
+}
 
 /** An access request without its action, as decideActions() reads it. */
 export type RequestWithoutAction = Omit<AccessRequest, "action">;
@@ -308,20 +357,60 @@ export type RequestWithoutAction = Omit<AccessRequest, "action">;
  * accessRequest, field by field, so a request is valid here exactly if it is valid with any
  * valid action. An `action` key is unknown here and refused.
  */
-export const requestWithoutAction: Check<RequestWithoutAction> = (value, path, issues) => {
-  if (!isObject(value)) return fail(issues, path, "Expected a request object.");
-  const who = required(value, "subject", path, issues, subject);
-  const on = required(value, "resource", path, issues, resource);
-  const when = required(value, "context", path, issues, context);
-  const known = knownKeys(value, ["subject", "resource", "context"], path, issues);
-  if (who === invalid || on === invalid || when === invalid || !known) return invalid;
-  const request = bare({ subject: who, resource: on, context: when });
-  if (actorDepth(request) > maxActorDepth) {
-    return fail(
-      issues,
-      at(at(path, "subject"), "act"),
-      `The actor chain is deeper than ${maxActorDepth}.`,
-    );
+function requestWithoutActionWith(listsOf: ListProperties): Check<RequestWithoutAction> {
+  const resource = resourceWith(listsOf);
+  return (value, path, issues) => {
+    if (!isObject(value)) return fail(issues, path, "Expected a request object.");
+    const who = required(value, "subject", path, issues, subject);
+    const on = required(value, "resource", path, issues, resource);
+    const when = required(value, "context", path, issues, context);
+    const known = knownKeys(value, ["subject", "resource", "context"], path, issues);
+    if (who === invalid || on === invalid || when === invalid || !known) return invalid;
+    const request = bare({ subject: who, resource: on, context: when });
+    if (actorDepth(request) > maxActorDepth) {
+      return fail(
+        issues,
+        at(at(path, "subject"), "act"),
+        `The actor chain is deeper than ${maxActorDepth}.`,
+      );
+    }
+    return request;
+  };
+}
+
+/** An access request in which no property holds a list. parseRequest() uses it. */
+export const accessRequest: Check<AccessRequest> = accessRequestWith(noLists);
+
+/** A request without its action in which no property holds a list. */
+export const requestWithoutAction: Check<RequestWithoutAction> = requestWithoutActionWith(noLists);
+
+/**
+ * An access request whose list properties are those of the record shape: a list of strings on any
+ * property. It has no catalogue, so it cannot tell a list property from a scalar one;
+ * toDecisionRecord() uses it, and reevaluate() checks the lists against its policy.
+ */
+export const recordedRequest: Check<AccessRequest> = accessRequestWith(() => "any");
+
+export interface CatalogRequestChecks {
+  readonly accessRequest: Check<AccessRequest>;
+  readonly requestWithoutAction: Check<RequestWithoutAction>;
+}
+
+const catalogChecks = new WeakMap<Catalog, CatalogRequestChecks>();
+
+/**
+ * The request validators of a catalogue: a property holds a list exactly where the catalogue
+ * declares it in `listScopes` of the resource type. Made once per catalogue.
+ */
+export function requestChecksOf(catalog: Catalog): CatalogRequestChecks {
+  let checks = weakMapGet(catalogChecks, catalog);
+  if (checks === undefined) {
+    const listsOf: ListProperties = (type) => resourceEntryOf(catalog, type)?.listScopes ?? [];
+    checks = {
+      accessRequest: accessRequestWith(listsOf),
+      requestWithoutAction: requestWithoutActionWith(listsOf),
+    };
+    weakMapSet(catalogChecks, catalog, checks);
   }
-  return request;
-};
+  return checks;
+}

@@ -64,6 +64,10 @@ function meets(condition: FilterCondition, properties: Record<string, Scalar>): 
   if (condition.kind === "not_in") {
     return typeof value === "string" && !condition.values.includes(value);
   }
+  if (condition.kind === "overlaps" || condition.kind === "not_overlaps") {
+    // The catalogue of these cases has no list property.
+    throw new Error(`unexpected ${condition.kind}`);
+  }
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
   if (condition.kind === "range") {
     return (

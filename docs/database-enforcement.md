@@ -104,6 +104,21 @@ Per condition, in PostgreSQL, with `col` the column of the property and `$n` a b
 | `range`   | `col >= $min AND col <= $max`, leaving out a `null` side |
 | `below`   | `col < $value`                                           |
 
+For a list property (`listScopes` in the catalogue), with `col` a `text[]` column:
+
+| Condition      | SQL                                                |
+| -------------- | -------------------------------------------------- |
+| `overlaps`     | `col && $n::text[]`                                |
+| `not_overlaps` | `cardinality(col) > 0 AND NOT (col && $n::text[])` |
+
+An entry can hold more than one `overlaps` condition on the same column; write each one. A `NULL`
+column meets neither condition, and neither does an empty array, as in `decide()`. A `NULL` element
+in the array must not occur: `decide()` refuses the row, while `&&` ignores the element. Add
+`CHECK (array_position(col, NULL) IS NULL)`. A GIN index on the column serves `&&`. With a join
+table instead of an array column, write `overlaps` as
+`EXISTS (SELECT 1 FROM doc_audience a WHERE a.doc_id = d.id AND a.value = ANY($n::text[]))`, and
+`not_overlaps` as an `EXISTS` for "has a value" plus a `NOT EXISTS` for the values.
+
 Rules:
 
 1. Map property names to columns through a fixed table in code. Never put a property name from

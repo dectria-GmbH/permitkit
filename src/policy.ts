@@ -313,11 +313,16 @@ function checkReferences(catalog: Catalog, document: PolicyDocument): PolicyIssu
       }
       for (let item = 0; item < properties.scope.length; item += 1) {
         const name = properties.scope[item];
-        if (name !== undefined && !contains(resource.scopes, name)) {
+        if (
+          name !== undefined &&
+          !contains(resource.scopes, name) &&
+          !contains(resource.listScopes, name)
+        ) {
+          const names = [joined(resource.scopes, ", "), joined(resource.listScopes, ", ")];
           append(issues, {
             path: `${path}.scope.properties.${name}`,
             message: `Resource type ${resource.type} has no scope property ${name}.`,
-            hint: `Use one of: ${joined(resource.scopes, ", ") || "(none)"}.`,
+            hint: `Use one of: ${joined(nonEmpty(names), ", ") || "(none)"}.`,
           });
         }
       }
@@ -448,4 +453,14 @@ function deepFreeze(value: unknown): void {
     const key = keys[index];
     if (key !== undefined) deepFreeze(field(value, key));
   }
+}
+
+/** The texts that are not empty. */
+function nonEmpty(texts: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let index = 0; index < texts.length; index += 1) {
+    const text = texts[index];
+    if (text !== undefined && text !== "") append(result, text);
+  }
+  return result;
 }

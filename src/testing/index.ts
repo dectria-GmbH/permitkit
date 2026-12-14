@@ -16,7 +16,7 @@ import type {
   AgentGrant,
   AgentGrantEntry,
   RoleAssignment,
-  Scalar,
+  PropertyValue,
   Subject,
 } from "../request.js";
 
@@ -83,7 +83,7 @@ export function viaAgent(principal: Subject, agentId: string, options: AgentGran
 export function accessRequest(
   subject: Subject,
   permission: string,
-  resource: { id?: string; properties?: Record<string, Scalar> } = {},
+  resource: { id?: string; properties?: Record<string, PropertyValue> } = {},
   context: { now?: string; policyVersion?: string } = {},
 ): AccessRequest {
   const separator = permission.indexOf(":");
@@ -138,7 +138,7 @@ export function assertDecision(
 
 export interface MatrixCase {
   permission: string;
-  properties?: Record<string, Scalar>;
+  properties?: Record<string, PropertyValue>;
   label?: string;
 }
 

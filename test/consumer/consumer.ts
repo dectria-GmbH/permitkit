@@ -4,6 +4,7 @@ import {
   decide,
   PermitkitError,
   toDecisionRecord,
+  type AccessRequest,
   type ActionDecision,
   type ActionDecisions,
   type CompiledPolicy,
@@ -12,6 +13,7 @@ import {
   type DecisionWithoutDigest,
   type FilterCondition,
   type PriorRequest,
+  type PropertyValue,
   type ScopeFilter,
 } from "../../dist/index.js";
 
@@ -42,6 +44,13 @@ export function codeOf(value: unknown): string | null {
 export const earlier: PriorRequest = { principalId: "u-1", permission: "ticket:refund" };
 
 declare const policy: CompiledPolicy;
+
+/** A resource property holds a scalar or, on a list property of the catalogue, a list. */
+export const audience: PropertyValue = ["group-a", "group-b"];
+export const listedResource: AccessRequest["resource"] = {
+  type: "document",
+  properties: { audience, state: "released" },
+};
 
 /** True only if each type is assignable to the other. */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -100,6 +109,8 @@ function describeCondition(condition: FilterCondition): string {
   switch (condition.kind) {
     case "in":
     case "not_in":
+    case "overlaps":
+    case "not_overlaps":
       return `${condition.property} ${condition.kind} ${condition.values.join(",")}`;
     case "range":
       return `${condition.property} ${String(condition.min)}..${String(condition.max)}`;

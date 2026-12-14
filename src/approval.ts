@@ -1,6 +1,6 @@
 import {
   approval as approvalCheck,
-  approvalInput,
+  approvalInputWith,
   separationRule,
   type Approval,
   type ApprovalProof,
@@ -17,6 +17,7 @@ import {
 } from "./bounds.js";
 import { decide, denyRuleMatches, permissionOf, requestDigest, type Decision } from "./decide.js";
 import { scopeCovers } from "./engine/conditions.js";
+import { requestChecksOf } from "./request.js";
 import { isPermitkitError, PermitkitError } from "./errors.js";
 import {
   append,
@@ -268,6 +269,8 @@ async function evaluateApprovalsUnguarded(
   // Hand-written validators on the plain-data copy: every value below is read from it, and no
   // built-in runs that caller code could have replaced after load.
   const issues: Issue[] = [];
+  // The request may hold lists where the policy's catalogue declares them, as in decide().
+  const approvalInput = approvalInputWith(requestChecksOf(policy.catalog).accessRequest);
   const data = approvalInput(snapshot, null, issues);
   if (data === invalid) return result("deny", "invalid_input");
   const request = data.request;
