@@ -17,7 +17,7 @@ time.
 | `no_grant`                       | `deny`              | No grant of the subject's roles includes the permission.                                                |
 | `scope_mismatch`                 | `deny`              | A grant includes the permission, but a scope does not cover the resource.                               |
 | `limit_exceeded`                 | `deny`              | A grant includes the permission, but a limit does not cover the resource.                               |
-| `denied_by_rule`                 | `deny`              | A deny rule matches. Deny rules win over grants.                                                        |
+| `denied_by_rule`                 | `deny`              | A deny rule matches, and none of its `exemptRoles` covers the resource. Deny rules win over grants.     |
 | `agent_grant_missing`            | `deny`              | An agent acts without a grant.                                                                          |
 | `agent_grant_principal_mismatch` | `deny`              | An agent grant in the chain belongs to another principal, or a prior actor's grant names another agent. |
 | `agent_grant_actor_mismatch`     | `deny`              | The agent grant was issued to another agent id.                                                         |
@@ -198,28 +198,28 @@ waived check, the checks that the rule waived, in the order `requester`, `contri
 An entry can have a `detail` string. It can hold text from the input (a proof type) or the
 `reason` that a verifier returned, so escape it before you render it.
 
-| Code                       | Meaning                                                                                                               |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `approval_invalid`         | The approval does not match the approval schema.                                                                      |
-| `approver_not_human`       | Only a human principal can approve.                                                                                   |
-| `approver_is_delegated`    | An approval given through an agent does not count.                                                                    |
-| `requester_cannot_approve` | The requesting principal (unless the separation rule allows self-approval), or an agent in its chain, cannot approve. |
-| `duplicate_approver`       | This approver was already counted.                                                                                    |
-| `digest_mismatch`          | The approval names another request digest.                                                                            |
-| `approved_before_request`  | The approval time is before the request time.                                                                         |
-| `approved_after_expiry`    | The approval time is after the approval window closed.                                                                |
-| `approved_in_future`       | The approval time is after the evaluation time.                                                                       |
-| `approver_role_missing`    | The approver holds none of the approver roles for this resource.                                                      |
-| `approver_denied_by_rule`  | A deny rule for the permission matches the approver.                                                                  |
-| `approver_not_permitted`   | The approver does not hold the permission (rules without roles).                                                      |
-| `sod_role_conflict`        | The approver also holds a requesting role (if configured).                                                            |
-| `sod_prior_request`        | `priorRequests` lists the approver with the requested permission (if configured).                                     |
-| `sod_contributor`          | The separation rule lists the approver as a contributor, and Rule B applies.                                          |
-| `proof_missing`            | The rule requires a proof and the approval has none.                                                                  |
-| `proof_type_not_allowed`   | The rule's `proofTypes` do not include the proof's type.                                                              |
-| `proof_mismatch`           | The proof names another approver or another request digest.                                                           |
-| `proof_verifier_missing`   | No verifier is registered for the proof type.                                                                         |
-| `proof_invalid`            | The verifier rejected the proof, threw, or echoed other values.                                                       |
+| Code                       | Meaning                                                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `approval_invalid`         | The approval does not match the approval schema.                                                                         |
+| `approver_not_human`       | Only a human principal can approve.                                                                                      |
+| `approver_is_delegated`    | An approval given through an agent does not count.                                                                       |
+| `requester_cannot_approve` | The requesting principal (unless the separation rule allows self-approval), or an agent in its chain, cannot approve.    |
+| `duplicate_approver`       | This approver was already counted.                                                                                       |
+| `digest_mismatch`          | The approval names another request digest.                                                                               |
+| `approved_before_request`  | The approval time is before the request time.                                                                            |
+| `approved_after_expiry`    | The approval time is after the approval window closed.                                                                   |
+| `approved_in_future`       | The approval time is after the evaluation time.                                                                          |
+| `approver_role_missing`    | The approver holds none of the approver roles for this resource.                                                         |
+| `approver_denied_by_rule`  | A deny rule for the permission matches the approver, and none of its `exemptRoles` covers the resource for the approver. |
+| `approver_not_permitted`   | The approver does not hold the permission (rules without roles).                                                         |
+| `sod_role_conflict`        | The approver also holds a requesting role (if configured).                                                               |
+| `sod_prior_request`        | `priorRequests` lists the approver with the requested permission (if configured).                                        |
+| `sod_contributor`          | The separation rule lists the approver as a contributor, and Rule B applies.                                             |
+| `proof_missing`            | The rule requires a proof and the approval has none.                                                                     |
+| `proof_type_not_allowed`   | The rule's `proofTypes` do not include the proof's type.                                                                 |
+| `proof_mismatch`           | The proof names another approver or another request digest.                                                              |
+| `proof_verifier_missing`   | No verifier is registered for the proof type.                                                                            |
+| `proof_invalid`            | The verifier rejected the proof, threw, or echoed other values.                                                          |
 
 `proof_invalid` also covers two cases that the verifier does not decide. `detail` names them:
 `a then on, or a changed parent of, a built-in prototype, or a replaced Promise.prototype.then,
@@ -440,18 +440,19 @@ property, `null` or a value of the other type never meets it.
 Where the conditions come from: grant scopes, assignment scopes and agent grant scopes give `in`,
 or `overlaps` on a list property of the queried type; the deny rules that apply to the subject give
 `not_in`, or `not_overlaps` on a list property (a resource escapes a deny rule through any one of
-its scope properties); grant and agent grant limits give `range`; an approval `threshold` gives
-`below`. Within one entry, the conditions on one property are merged where the merge keeps the
-meaning: one `in` or `not_in`, or a `range` and a `below`, or one `not_overlaps` next to one or
-more `overlaps`. Two `overlaps` conditions are not merged: a list that shares a value with `A` and
-a value with `B` need not share a value with both. Each must hold. An `overlaps` whose values
-contain all values of another `overlaps` on the same property is dropped, and the values of the
-`not_overlaps` are removed from each `overlaps` (an entry whose `overlaps` loses every value is
-dropped). An entry is a list of conditions that must all hold. Do not key the conditions of an
-entry by property: `overlaps` can occur more than once for the same property in one entry.
-`values` lists are non-empty, sorted by code unit and without repeats, and properties are sorted by
-name. Treat a condition kind that you do not know as "this filter cannot be applied" and call
-`decide()` per resource.
+its scope properties), and the subject's assignments of the rule's `exemptRoles` give `in`, or
+`overlaps` on a list property (a resource that such an assignment covers is exempt from the rule);
+grant and agent grant limits give `range`; an approval `threshold` gives `below`. Within one entry,
+the conditions on one property are merged where the merge keeps the meaning: one `in` or `not_in`,
+or a `range` and a `below`, or one `not_overlaps` next to one or more `overlaps`. Two `overlaps`
+conditions are not merged: a list that shares a value with `A` and a value with `B` need not share
+a value with both. Each must hold. An `overlaps` whose values contain all values of another
+`overlaps` on the same property is dropped, and the values of the `not_overlaps` are removed from
+each `overlaps` (an entry whose `overlaps` loses every value is dropped). An entry is a list of
+conditions that must all hold. Do not key the conditions of an entry by property: `overlaps` can
+occur more than once for the same property in one entry. `values` lists are non-empty, sorted by
+code unit and without repeats, and properties are sorted by name. Treat a condition kind that you do
+not know as "this filter cannot be applied" and call `decide()` per resource.
 
 A condition can name a property that the catalogue does not declare as a scope, or an `in`
 condition can name a limit property: assignment scopes and agent grant scopes in the request are
@@ -462,15 +463,16 @@ Bounds: at most `maxFilterMatches` (256) entries in `matches` and at most `maxFi
 (4,096) conditions over all entries, both also while the filter is built, and a work bound of
 500,000 units per call. A unit is charged for each role grant and agent grant entry that the call
 visits, also one that gives no entry, and for each permission compared in it; 16 units for each
-conjunction of conditions that it builds; one unit per condition and per value merged; one more for
-each 64 characters of a property name, a value or an internal entry key; one unit per four
-comparisons to sort the property names of a conjunction (about `n` times log2(`n`) comparisons for
-`n` conditions, times the units of the longest name); once per scope
-condition, these units again for building it, and for a value list of `n` values twice these units
-times log2(`n`) for sorting it; and the units of the values that each subset test of two `overlaps`
-conditions on one property reads. The work bound covers
-everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not charged
-are the steps that `decide()` also runs: validating the query, the checks that read no
+conjunction of conditions that it builds; one unit for each distinct exempt role of a deny rule that
+applies and for each assignment of such a role that it visits; one unit per condition and per value
+merged; one more for each 64 characters of a property name, a value or an internal entry key; one
+unit per four comparisons to sort the property names of a conjunction (about `n` times log2(`n`)
+comparisons for `n` conditions, times the units of the longest name); once per scope condition,
+these units again for building it (for the scope of an exempt assignment, once per call), and for a
+value list of `n` values twice these units times log2(`n`) for sorting it; and the units of the
+values that each subset test of two `overlaps` conditions on one property reads. The work bound
+covers everything that `scopeFilter()` does in addition to what every call of `decide()` does. Not
+charged are the steps that `decide()` also runs: validating the query, the checks that read no
 resource property (pinned policy, catalogue, agent grant chain), one pass over the deny rules and
 the separation of duties check. `scopeFilter()` computes no request digest. The work bound is not a
 multiple of the cost of `decide()`: `decide()` stops at the first grant that covers a resource and
@@ -481,12 +483,12 @@ condition, or exactly one `overlaps` condition, and differ only in its values ar
 entry with the union of the values. So many role assignments that each scope one value of the same
 property give one entry under a grant whose scope is `all` or names only that property. A grant
 scope or an agent grant scope on another property gives each entry a second condition, and such
-entries are not merged. Each deny rule that applies with `n` scope
-properties can multiply the number of entries by `n`. Over a bound, the result is `per_row`, also
-where the roles of the request hold so many grants that visiting them uses the work bound. Because
-the bounds hold while the filter is built, the result can be `per_row` where a later step would have
-dropped entries (for example entries that the agent grant contradicts), or where an entry without
-conditions would have given `all`.
+entries are not merged. Each deny rule that applies with `n` scope properties can multiply the
+number of entries by `n`, plus one for each assignment of its exempt roles that has a match scope.
+Over a bound, the result is `per_row`, also where the roles of the request hold so many grants that
+visiting them uses the work bound. Because the bounds hold while the filter is built, the result can
+be `per_row` where a later step would have dropped entries (for example entries that the agent grant
+contradicts), or where an entry without conditions would have given `all`.
 
 How to apply a filter in SQL: [docs/database-enforcement.md](database-enforcement.md).
 
@@ -526,12 +528,13 @@ Validation, before the request digest (so `invalid_request` keeps `requestDigest
 
 Matching:
 
-| Element                              | Rule on a list property                                                                                                            |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Grant, assignment, agent grant scope | Covers if the property is a list and shares at least one value with the scope's list. Missing, `null` or `[]` covers nothing.      |
-| Deny rule scope                      | Matches unless the property is a non-empty list that shares no value with the deny list. Missing, `null` or `[]` counts as inside. |
-| Approval `eligibleApprovers: roles`  | Uses the assignment rule above.                                                                                                    |
-| Limits and approval `threshold`      | Not allowed on a list property: they name `limits` only.                                                                           |
+| Element                                   | Rule on a list property                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Grant, assignment, agent grant scope      | Covers if the property is a list and shares at least one value with the scope's list. Missing, `null` or `[]` covers nothing.      |
+| Deny rule scope                           | Matches unless the property is a non-empty list that shares no value with the deny list. Missing, `null` or `[]` counts as inside. |
+| Approval `eligibleApprovers: roles`       | Uses the assignment rule above.                                                                                                    |
+| Assignment of a deny rule's `exemptRoles` | Uses the assignment rule above: the rule is lifted where the assignment scope shares a value with the list.                        |
+| Limits and approval `threshold`           | Not allowed on a list property: they name `limits` only.                                                                           |
 
 The empty list counts as inside a deny scope on purpose. A failed join or an unmapped column also
 gives an empty list, and leaving out a value never escapes a deny rule.
@@ -542,6 +545,41 @@ A list that does not overlap gives `scope_mismatch`, as a string outside the sco
 
 Cost: `decide()` builds a set of each list once per list and reuses it for every scope check, so
 the cost of a decision stays linear in the size of the request plus the scope values that it reads.
+
+## Exempt roles on deny rules (`exemptRoles`)
+
+A deny rule can list `exemptRoles`: a non-empty list of role names that the policy defines
+(`policy_invalid` otherwise). The rule does not apply to a subject that holds one of these roles
+with an assignment whose scope covers the resource. The role name alone is not enough: an
+assignment for one part of the resources lifts the rule only there. An exemption grants nothing.
+The request still needs a grant, the agent grant, the approval and the separation of duties.
+
+- Repeated names are allowed. `compilePolicy()` uses each name once; the policy document and its
+  digest keep the list as written.
+- When an agent acts, the exemption reads the principal's assignments. To keep agents out, add a
+  deny rule with `subjectTypes: ["agent"]` and no `exemptRoles`.
+- Approvers use the same rule. An approver whose exempt assignment does not cover the resource is
+  rejected with `approver_denied_by_rule`. An exempt role does not make an approver eligible.
+- `explain()`: a `deny_rule` step of a rule with `exemptRoles` has the field `exemptedBy`: the
+  exempt role that lifted the rule, or `null`. A step of a rule without `exemptRoles` has no
+  `exemptedBy` field, so a policy without `exemptRoles` gives the same output as before the key
+  existed.
+- `scopeFilter()`: the cover of each exempt assignment is one more way out of the rule, next to the
+  escapes of its scope (see [Scope filters](#scope-filters-scopefilter)).
+
+On a [list property](#list-properties-listscopes), an exempt assignment covers a resource whose
+list shares at least one value with the assignment scope, as a grant scope does. A missing
+property, `null` or `[]` is not covered. In `scopeFilter()`, the cover of an exempt assignment on a
+list property is an `overlaps` condition, and on any other property an `in` condition.
+
+```ts
+// catalogue: document: { scopes: ["release"], listScopes: ["audience"] }
+// deny rule: { scope: { kind: "match", properties: { release: ["draft"] } }, exemptRoles: ["preview"] }
+// subject.roles: [..., { role: "preview", scope: { kind: "match", properties: { audience: ["g1"] } } }]
+// decide(): allow on { release: "draft", audience: ["g2", "g1"] }, denied_by_rule on ["g3"] and []
+// scopeFilter() for read: [[{ property: "release", kind: "not_in", values: ["draft"] }],
+//                          [{ property: "audience", kind: "overlaps", values: ["g1"] }]]
+```
 
 ## Size bounds
 

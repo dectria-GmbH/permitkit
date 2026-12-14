@@ -211,15 +211,16 @@ Shapes:
 
 Matching rules:
 
-| Element              | Rule                                                                                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Grant scope          | `all` covers every resource. `match`: every listed property must be present on the resource as a string and be in the list.                                   |
-| Assignment scope     | Same as grant scope.                                                                                                                                          |
-| Agent grant scope    | Same as grant scope.                                                                                                                                          |
-| Limits               | `unlimited` holds always. `range`: the property must be a finite number from `min` to `max` (both inclusive; `null` is an open side). Missing means exceeded. |
-| Deny rule scope      | `all` matches every resource. `match`: matches unless the property is a string outside the list. Missing or non-string values count as inside.                |
-| Approval rule `when` | `always` applies always. `threshold`: applies if any listed property is missing, not a number, or at least `gte`.                                             |
-| Precedence           | Deny rules win over grants. Approval rules apply only after a grant covers the request.                                                                       |
+| Element                 | Rule                                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Grant scope             | `all` covers every resource. `match`: every listed property must be present on the resource as a string and be in the list.                                   |
+| Assignment scope        | Same as grant scope.                                                                                                                                          |
+| Agent grant scope       | Same as grant scope.                                                                                                                                          |
+| Limits                  | `unlimited` holds always. `range`: the property must be a finite number from `min` to `max` (both inclusive; `null` is an open side). Missing means exceeded. |
+| Deny rule scope         | `all` matches every resource. `match`: matches unless the property is a string outside the list. Missing or non-string values count as inside.                |
+| Deny rule `exemptRoles` | The rule does not apply to a subject that holds one of these roles with an assignment whose scope covers the resource. Absent: no subject is exempt.          |
+| Approval rule `when`    | `always` applies always. `threshold`: applies if any listed property is missing, not a number, or at least `gte`.                                             |
+| Precedence              | Deny rules win over grants. Approval rules apply only after a grant covers the request.                                                                       |
 
 Several properties in one match scope combine with AND: a deny rule with
 `{ kind: "match", properties: { queue: ["vip"], project: ["alpha"] } }` matches only resources in
@@ -227,6 +228,30 @@ both. The conditions of one deny rule (`roles`,
 `subjectTypes`, `scope`) also combine with AND: `roles: ["contractor"]` with
 `subjectTypes: ["agent"]` denies only agents acting for contractors. Use separate deny rules for
 OR. The properties of a `threshold` combine with OR, so more conditions mean more approvals.
+
+A deny rule with `exemptRoles` states a restriction once for every grant of every role, and names
+the roles that lift it. The rule below keeps draft documents from every reader, except where the
+reader holds `preview` with an assignment that covers the document:
+
+```ts
+denies: [
+  {
+    id: "unreleased",
+    permissions: ["document:read"],
+    scope: { kind: "match", properties: { release: ["draft"] } },
+    exemptRoles: ["preview"],
+  },
+],
+```
+
+An exempt role only lifts the rule; a subject still needs a grant that covers the request. A role
+name alone is not enough: a `preview` assignment for one audience lifts the rule only for
+documents in that audience. When an agent acts, the exemption reads the principal's assignments;
+to keep agents out, add a deny rule with `subjectTypes: ["agent"]` and no `exemptRoles`. The
+exemption also holds for approvers (`approver_denied_by_rule`). An exempt assignment on a
+[list property](#list-properties) covers by overlap, as a grant scope does: a `preview` assignment
+for `audience: ["g-sales"]` lifts the rule for a document whose `audience` list holds `"g-sales"`.
+`explain()` names the exempt role that lifted a rule in `exemptedBy`.
 
 ### Subjects and agents
 
@@ -565,11 +590,12 @@ For every resource whose request is valid (within the request bounds, see
 resources for which `decide()` gives `allow`; rows that would need approval are left out. Grant,
 assignment and agent grant scopes, limits, the deny rules that apply to the subject, and approval
 thresholds all become conditions (`in`, `not_in`, `range`, `below`, and `overlaps` and
-`not_overlaps` on [list properties](#list-properties)). An entry can hold more than one condition on
-the same property, so do not key an entry's conditions by property. Checks that do not depend on
-the resource, such as a pinned policy version or an expired agent grant, give `none` with the
-reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call `decide()` for
-each row instead. Treat any kind you do not know as `per_row`.
+`not_overlaps` on [list properties](#list-properties)). An assignment of a deny rule's `exemptRoles`
+gives one more way out of that rule: `in`, or `overlaps` on a list property. An entry can hold more
+than one condition on the same property, so do not key an entry's conditions by property. Checks
+that do not depend on the resource, such as a pinned policy version or an expired agent grant, give
+`none` with the reason. If the filter would get too large, `scopeFilter()` returns `per_row`: call
+`decide()` for each row instead. Treat any kind you do not know as `per_row`.
 
 If you add your own conditions, wrap the OR of the entries in parentheses, for example
 `WHERE tenant_id = $1 AND (e1 OR e2)`. Without them `AND` binds tighter than `OR`, and the rows of
@@ -930,6 +956,7 @@ What absence means after this rule:
 | A property in a `threshold`, on the resource                      | Narrows: the approval rule applies                                                                                                                                                                            |
 | `resource.properties`                                             | Narrows: as if every property were missing                                                                                                                                                                    |
 | Deny rule `roles`, `subjectTypes`                                 | Narrows: the deny rule applies to everyone                                                                                                                                                                    |
+| Deny rule `exemptRoles`                                           | Narrows: no subject is exempt                                                                                                                                                                                 |
 | `priorRequests` with `requesterNeverApprovesSameType`             | Missing: narrows (`sod_history_missing`). `[]` means no earlier requests. An unknown permission in it, if the policy sets the flag or the input has `separation` and the earlier checks pass: `invalid_input` |
 | `separation`                                                      | Missing: as before; refused (`separation_rule_missing`) with `perRequestRule: "required"`, if approval is needed. Malformed: refused                                                                          |
 | `separation.contributors`, `priorRequests` with `separation`      | Missing: refused (`sod_contributors_missing`, `sod_history_missing`). `[]` means none                                                                                                                         |

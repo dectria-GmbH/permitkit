@@ -791,10 +791,97 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     });
   }
 
+  /**
+   * 200 deny rules like those of denyManyCase, each with an exempt role that the subject holds in
+   * 255 assignments. Each rule then has 990 escapes and 255 exempt covers as ways out. The deny
+   * pass charges about 448,000 units, so without a grant it runs to its end below the bound of
+   * 500,000. With `long`, each exempt assignment scopes 70 values of 4,096 characters with a
+   * common prefix, near the request bound of 20,000 nodes: the cover of each assignment must be
+   * built and sorted once per call, not once per rule.
+   */
+  function denyExemptCase(withGrant: boolean, long: boolean): Case {
+    const names = Array.from({ length: 990 }, (_, i) => `d${i}`);
+    const scope = {
+      kind: "match" as const,
+      properties: Object.fromEntries(names.map((n) => [n, ["z"]])),
+    };
+    const built = compilePolicy(defineCatalog({ t: { actions: ["read"], scopes: names } }), {
+      schema: 2,
+      version: "deny-exempt",
+      roles: {
+        r: { grants: [{ ...everywhereGrant, id: "g" }] },
+        s: { grants: [] },
+        e: { grants: [] },
+      },
+      denies: Array.from({ length: 200 }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        exemptRoles: ["e"],
+        scope,
+      })),
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const prefix = "\u4e00".repeat(4080);
+    const valuesOf = (i: number): string[] =>
+      long
+        ? shuffled(Array.from({ length: 70 }, (_, j) => `${prefix}${i}-${j}`.padEnd(4096, "v")))
+        : [`v${i}`];
+    const exempt = Array.from({ length: 255 }, (_, i) => ({
+      role: "e",
+      scope: { kind: "match", properties: { [`d${i % 990}`]: valuesOf(i) } },
+    }));
+    return {
+      label: `200 deny rules with an exempt role in 255 assignments${long ? " of 70 long values" : ""}, ${withGrant ? "with" : "without"} a grant`,
+      policy: built,
+      query: assigned([{ role: withGrant ? "r" : "s", scope: { kind: "all" } }, ...exempt]),
+      kind: withGrant ? "per_row" : "none",
+      resource: { d0: "a" },
+    };
+  }
+
+  /**
+   * Deny rules on the scalar property `team`, each with an exempt role that the subject holds in
+   * 255 assignments on the list property `aud`. Each exempt cover is an `overlaps` condition. The
+   * covers differ only in their values, so they merge into one entry, and each merge is charged
+   * for the union so far. With 70 values of 4,096 characters per assignment, the request is near
+   * its bound of 20,000 values.
+   */
+  function denyExemptListCase(rules: number, width: number, length: number, kind: string): Case {
+    const built = compilePolicy(listCatalog, {
+      schema: 2,
+      version: "deny-exempt-list",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g" }] }, e: { grants: [] } },
+      denies: Array.from({ length: rules }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        exemptRoles: ["e"],
+        scope: { kind: "match" as const, properties: { team: ["z"] } },
+      })),
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    const valuesOf = (i: number): string[] =>
+      Array.from({ length: width }, (_, j) => `${i}-${j}-`.padEnd(length, "v"));
+    const exempt = Array.from({ length: 255 }, (_, i) => ({
+      role: "e",
+      scope: { kind: "match", properties: { aud: valuesOf(i) } },
+    }));
+    return {
+      label: `${rules} deny rules with an exempt role in 255 assignments of ${width} list values of ${length.toLocaleString("en")} characters`,
+      policy: built,
+      query: assigned([{ role: "r", scope: { kind: "all" } }, ...exempt]),
+      kind,
+      resource: { team: "z", aud: [valuesOf(254)[0] ?? ""] },
+    };
+  }
+
   const cases: Case[] = [
     ...wideCases,
     denyManyCase(true),
     denyManyCase(false),
+    denyExemptCase(false, false),
+    denyExemptCase(true, true),
     trieCase(),
     grantScanCase("4 roles of 5,000 grants without conditions", 4, 5000, 0),
     grantScanCase("1,700 grants that list 135 other permissions", 1, 1700, 135),
@@ -810,6 +897,8 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     threeOverlapsCase(1, 60, "any"),
     threeOverlapsCase(8, 60, "any"),
     threeOverlapsCase(4, 4096, "per_row"),
+    denyExemptListCase(1, 1, 8, "any"),
+    denyExemptListCase(200, 70, 4096, "per_row"),
   ];
 
   it("charges the escapes of deny rules to the work bound", () => {
@@ -874,6 +963,43 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
       kind: "per_row",
       reason: "too_complex",
     });
+  });
+
+  it("charges an exempt role that a deny rule lists more than once only once", () => {
+    const built = compilePolicy(
+      defineCatalog({ t: { actions: ["read", "edit"], scopes: ["p"] } }),
+      {
+        schema: 2,
+        version: "exempt-repeat",
+        roles: {
+          s: {
+            grants: Array.from({ length: 3000 }, (_, i) => ({
+              ...everywhereGrant,
+              id: `g${i}`,
+              permissions: ["t:edit"],
+            })),
+          },
+          e: { grants: [] },
+        },
+        denies: Array.from({ length: 40 }, (_, i) => ({
+          id: `d${i}`,
+          permissions: ["t:read"],
+          exemptRoles: Array.from({ length: 9000 }, () => "e"),
+          scope: { kind: "match" as const, properties: { p: ["z"] } },
+        })),
+        approvalRules: [],
+        separationOfDuties: noSeparation,
+      },
+    );
+    // The document keeps what was written; only the compiled rules list `e` once.
+    expect(built.document.denies[0]?.exemptRoles).toHaveLength(9000);
+    // 50 assignments visit 3,000 grants each (300,000 units). Charged per entry, the exempt lists
+    // would add 360,000 units and pass the bound of 500,000; charged per distinct role they add 40.
+    const filter = scopeFilter(
+      built,
+      assigned(Array.from({ length: 50 }, () => ({ role: "s", scope: { kind: "all" } }))),
+    );
+    expect(filter).toMatchObject({ kind: "none", reason: null });
   });
 
   it("charges the sort of property names to the work bound", { timeout: 60_000 }, () => {
@@ -1016,5 +1142,109 @@ describe("decide() on list properties", { timeout: 300_000 }, () => {
     const message = `15 lists of 1,000 values: decide ${listMs.toFixed(1)} ms on list scopes, ${stringMs.toFixed(1)} ms on a string scope, ratio ${(listMs / stringMs).toFixed(2)}`;
     void annotate(message);
     expect({ message, within: listMs <= ratio * stringMs }).toEqual({ message, within: true });
+  });
+});
+
+describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 300_000 }, () => {
+  /**
+   * 8,000 deny rules that each match and list 40 exempt roles; only the last role covers the
+   * resource. The subject holds the 39 other roles in 254 assignments of 60 values each, so each
+   * assignment scope must be read once per decision, not once per rule. The budget compares with
+   * decide() on the same rules with 40 roles that the subject does not hold: every rule is read,
+   * none matches. Both sides are measured in the same run. The list variant scopes the list
+   * property `q` and decides on a resource list of 1,000 values that no exempt scope shares.
+   */
+  const ratio = 4;
+  const slackMs = 20;
+  const rounds = 3;
+  const exemptNames = Array.from({ length: 40 }, (_, i) => `e${i}`);
+  const otherNames = Array.from({ length: 40 }, (_, i) => `n${i}`);
+  const catalog = defineCatalog({ t: { actions: ["read"], scopes: ["p"], listScopes: ["q"] } });
+  const roles = Object.fromEntries(
+    ["r", ...exemptNames, ...otherNames].map((name) => [
+      name,
+      {
+        grants:
+          name === "r"
+            ? [
+                {
+                  id: "g",
+                  permissions: ["t:read"],
+                  scope: { kind: "all" },
+                  limits: { kind: "unlimited" },
+                },
+              ]
+            : [],
+      },
+    ]),
+  );
+  const policyWith = (rule: (i: number) => object): CompiledPolicy =>
+    compilePolicy(catalog, {
+      schema: 2,
+      version: "exempt-decide",
+      roles,
+      denies: Array.from({ length: 8000 }, (_, i) => ({
+        id: `d${i}`,
+        permissions: ["t:read"],
+        scope: { kind: "all" },
+        ...rule(i),
+      })),
+      approvalRules: [],
+      separationOfDuties: {
+        requesterNeverApprovesSameType: false,
+        exclusiveRequestAndApproveRoles: false,
+      },
+    });
+  const exempt = policyWith(() => ({ exemptRoles: exemptNames }));
+  const baseline = policyWith(() => ({ roles: otherNames }));
+  const values = Array.from({ length: 60 }, (_, i) => `x${i}`);
+  /** The request on a resource with this value of `property`. */
+  const requestOn = (property: string, value: PropertyValue) => ({
+    subject: {
+      type: "human",
+      id: "u",
+      roles: [
+        { role: "r", scope: { kind: "all" } },
+        ...Array.from({ length: 254 }, (_, i) => ({
+          role: exemptNames[i % 39],
+          scope: { kind: "match", properties: { [property]: values } },
+        })),
+        { role: "e39", scope: { kind: "all" } },
+      ],
+      act: null,
+    },
+    action: { name: "read" },
+    resource: { type: "t", id: "r1", properties: { [property]: value } },
+    context: { now: "2026-01-15T10:00:00.000Z" },
+  });
+
+  /** The CPU time of decide() with the exempt roles and of the baseline, measured in one run. */
+  function cpuTimes(request: object): { exemptMs: number; baselineMs: number } {
+    expect(decide(exempt, request)).toMatchObject({ outcome: "allow" });
+    expect(decide(baseline, request)).toMatchObject({ outcome: "allow" });
+    let exemptMs = Infinity;
+    let baselineMs = Infinity;
+    for (let round = 0; round < rounds; round += 1) {
+      baselineMs = Math.min(baselineMs, timed(() => decide(baseline, request)).ms);
+      exemptMs = Math.min(exemptMs, timed(() => decide(exempt, request)).ms);
+    }
+    return { exemptMs, baselineMs };
+  }
+
+  it("reads each exempt assignment once per decision", () => {
+    const { exemptMs, baselineMs } = cpuTimes(requestOn("p", "y"));
+    expect(
+      exemptMs,
+      `exempt roles ${exemptMs.toFixed(1)} ms, baseline ${baselineMs.toFixed(1)} ms of CPU`,
+    ).toBeLessThanOrEqual(ratio * baselineMs + slackMs);
+  });
+
+  it("reads each exempt assignment on a list property once per decision", () => {
+    const resourceList = Array.from({ length: 1000 }, (_, i) => `y${i}`);
+    const { exemptMs, baselineMs } = cpuTimes(requestOn("q", resourceList));
+    expect(
+      exemptMs,
+      `exempt roles ${exemptMs.toFixed(1)} ms, baseline ${baselineMs.toFixed(1)} ms of CPU`,
+    ).toBeLessThanOrEqual(ratio * baselineMs + slackMs);
   });
 });
