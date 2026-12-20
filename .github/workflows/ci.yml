@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+          check-latest: true
           cache: pnpm
       - name: Install (frozen lockfile, no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
@@ -70,6 +71,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+          check-latest: true
           cache: pnpm
       - name: Install (frozen lockfile, no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
