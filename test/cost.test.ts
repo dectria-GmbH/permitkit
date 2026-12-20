@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -7,6 +8,15 @@ import {
   type PropertyValue,
   decide,
   decideActions,
+  decideAndRecord,
+  digest,
+  evaluate,
+  evaluateApprovals,
+  explain,
+  parseRequest,
+  reevaluate,
+  requestDigest,
+  toDecisionRecord,
   defineCatalog,
   PermitkitError,
   scopeFilter,
@@ -32,8 +42,12 @@ const huge: [string, () => object][] = [
 function timed(run: () => unknown): { result: unknown; ms: number } {
   const start = process.cpuUsage();
   const result = run();
+  return { result, ms: elapsedCpuMs(start) };
+}
+
+function elapsedCpuMs(start: NodeJS.CpuUsage): number {
   const used = process.cpuUsage(start);
-  return { result, ms: (used.user + used.system) / 1000 };
+  return (used.user + used.system) / 1000;
 }
 
 function codeOf(run: () => unknown): unknown {
@@ -965,6 +979,38 @@ describe(`scopeFilter on wide entries (${expectedRuntime} project)`, { timeout: 
     });
   });
 
+  it("charges the presort and merge of exempt covers on a list property", () => {
+    const built = compilePolicy(listCatalog, {
+      schema: 2,
+      version: "cover-sort",
+      roles: { r: { grants: [{ ...everywhereGrant, id: "g" }] }, e: { grants: [] } },
+      denies: [{ id: "d", permissions: ["t:read"], exemptRoles: ["e"], scope: everywhere }],
+      approvalRules: [],
+      separationOfDuties: noSeparation,
+    });
+    // Two disjoint covers merge into one condition. Each costs 21 times its units to
+    // presort, once to combine and once to merge. At 11 units per value, the
+    // three charges together cross 500,000. At 10 units the same shape fits.
+    const filter = (length: number) => {
+      const covers = ["a", "b"].map((prefix) => {
+        const aud = shuffled(
+          Array.from({ length: 1000 }, (_, i) => `${prefix}${i}`.padStart(length, "x")),
+        );
+        return role("e", { kind: "match", properties: { aud } });
+      });
+      return scopeFilter(built, assigned([role("r", everywhere), ...covers]));
+    };
+    const below = filter(576);
+    const matches = below.kind === "any" ? below.matches : [];
+    const values = ["a", "b"]
+      .flatMap((prefix) =>
+        Array.from({ length: 1000 }, (_, i) => `${prefix}${i}`.padStart(576, "x")),
+      )
+      .toSorted();
+    expect(matches).toEqual([[{ kind: "overlaps", property: "aud", values }]]);
+    expect(filter(640).kind).toBe("per_row");
+  });
+
   it("charges an exempt role that a deny rule lists more than once only once", () => {
     const built = compilePolicy(
       defineCatalog({ t: { actions: ["read", "edit"], scopes: ["p"] } }),
@@ -1231,6 +1277,19 @@ describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 3
     return { exemptMs, baselineMs };
   }
 
+  it("bounds the CPU cost of tracing every exempt deny rule", () => {
+    const request = requestOn(
+      "q",
+      Array.from({ length: 1000 }, (_, i) => `y${i}`),
+    );
+    const trace = explain(exempt, request);
+    expect(trace.decision.outcome).toBe("allow");
+    expect(
+      trace.steps.filter((step) => step.step === "deny_rule" && step.exemptedBy === "e39"),
+    ).toHaveLength(8000);
+    expectCpu(() => explain(exempt, request), 65);
+  });
+
   it("reads each exempt assignment once per decision", () => {
     const { exemptMs, baselineMs } = cpuTimes(requestOn("p", "y"));
     expect(
@@ -1247,4 +1306,182 @@ describe(`decide() with exempt roles (${expectedRuntime} project)`, { timeout: 3
       `exempt roles ${exemptMs.toFixed(1)} ms, baseline ${baselineMs.toFixed(1)} ms of CPU`,
     ).toBeLessThanOrEqual(ratio * baselineMs + slackMs);
   });
+});
+
+/**
+ * Take the best of three samples to limit noise from garbage collection. Budgets allow
+ * at least six times the slower of the Node and portable samples.
+ */
+function expectCpu(run: () => unknown, limitMs: number): void {
+  let best = Infinity;
+  for (let i = 0; i < 3; i += 1) best = Math.min(best, timed(run).ms);
+  expect(best, "CPU ms").toBeLessThanOrEqual(limitMs);
+}
+
+describe("CPU cost near the request node limit", { timeout: 120_000 }, () => {
+  // Shuffled keys with a common prefix force the canonical sort to read past the prefix.
+  const keys = shuffled(Array.from({ length: 999 }, (_, i) => `property_${i}`));
+  // Last in both insertion and canonical order. Change only the final byte of its value.
+  const last = "property_999";
+  keys.push(last);
+  const properties = Object.fromEntries(keys.map((key) => [key, key.padEnd(512, "x")]));
+  // Build the reference independently of the shuffled input and its padding helper.
+  const expected: Record<string, string> = {};
+  for (let i = 0; i < 1000; i += 1) {
+    const name = `property_${i}`;
+    expected[name] = name + "x".repeat(512 - name.length);
+  }
+  const changedProperties = { ...properties, [last]: `${last.padEnd(511, "x")}y` };
+  const earlyProperties = { ...properties, property_0: `${"property_0".padEnd(511, "x")}y` };
+  const sha256 = /^[a-f0-9]{64}$/;
+  // Fill the rest of the 20,000-node budget with scoped assignments. Only the last grants access.
+  const project = Array.from({ length: 1000 }, (_, i) => `p${i}`);
+  const assignments = Array.from({ length: 18 }, () =>
+    role("auditor", { kind: "match", properties: { project } }),
+  );
+  const subject = human("reader", ...assignments, role("lead", everywhere));
+  const request = accessRequest(subject, "ticket:read", { properties });
+  const changedRequest = accessRequest(subject, "ticket:read", { properties: changedProperties });
+  const decision = decide(policy, request);
+  const record = toDecisionRecord(request, decision);
+
+  it("parses the full property map", () => {
+    const parsed = parseRequest(request);
+    expect(parsed.ok && parsed.request.resource.properties).toEqual(expected);
+    expectCpu(() => parseRequest(request), 20);
+  });
+
+  it("hashes the full canonical property map", () => {
+    const original = digest(properties);
+    const changed = digest(changedProperties);
+    // For this flat string map, sorted JSON keys give the canonical bytes.
+    const json = JSON.stringify(expected, Object.keys(expected).toSorted());
+    const reference = createHash("sha256").update(json).digest("hex");
+    const reversed = Object.fromEntries(Object.entries(properties).toReversed());
+    expect(original).toBe(reference);
+    expect(digest(earlyProperties)).not.toBe(original);
+    expect(digest(reversed)).toBe(reference);
+    expect(changed).toMatch(sha256);
+    expect(changed).not.toBe(original);
+    expectCpu(() => digest(properties), 20);
+  });
+
+  it("binds the wide resource to the request digest", () => {
+    const earlyRequest = accessRequest(subject, "ticket:read", { properties: earlyProperties });
+    const early = requestDigest(policy, earlyRequest);
+    expect(decide(policy, earlyRequest).outcome).toBe("allow");
+    expect(early).toMatch(sha256);
+    const changedDecision = decide(policy, changedRequest);
+    expect(decision.outcome).toBe("allow");
+    expect(changedDecision.outcome).toBe("allow");
+    const original = requestDigest(policy, request);
+    const changed = requestDigest(policy, changedRequest);
+    expect(early).not.toBe(original);
+    expect(original).toMatch(sha256);
+    expect(changed).toMatch(sha256);
+    expect(changed).not.toBe(original);
+    expect(original).toBe(decision.requestDigest);
+    expect(changed).toBe(changedDecision.requestDigest);
+    expectCpu(() => requestDigest(policy, request), 35);
+  });
+
+  it("evaluates the wide resource through AuthZEN", () => {
+    const input = {
+      subject: {
+        type: subject.type,
+        id: subject.id,
+        properties: { roles: subject.roles, act: subject.act },
+      },
+      action: request.action,
+      resource: { type: "ticket", properties },
+      context: { now: request.context.now },
+    };
+    const original = evaluate(policy, input);
+    const changed = evaluate(policy, {
+      ...input,
+      resource: { ...input.resource, properties: changedProperties },
+    });
+    const early = evaluate(policy, {
+      ...input,
+      resource: { ...input.resource, properties: earlyProperties },
+    });
+    for (const response of [original, changed, early]) {
+      expect(response.decision).toBe(true);
+      expect(response.context.outcome).toBe("allow");
+      expect(response.context.request_digest).toMatch(sha256);
+    }
+    expect(early.context.request_digest).not.toBe(original.context.request_digest);
+    expect(changed.context.request_digest).not.toBe(original.context.request_digest);
+    expect(original.context.request_digest).toBe(decision.requestDigest);
+    expectCpu(() => evaluate(policy, input), 45);
+  });
+
+  function expectCopy(copy: typeof record.request): void {
+    expect(copy).toEqual(request);
+    expect(copy?.resource.properties).not.toBe(request.resource.properties);
+    expect(copy?.subject.roles).not.toBe(request.subject.roles);
+    const scope = copy?.subject.roles[0]?.scope;
+    const copiedProject = scope?.kind === "match" ? scope.properties.project : undefined;
+    expect(copiedProject).toEqual(project);
+    expect(copiedProject).not.toBe(project);
+  }
+
+  it("copies the wide request into the audit record", () => {
+    expect(record.request).not.toBe(request);
+    expectCopy(record.request);
+    expectCpu(() => toDecisionRecord(request, decision), 20);
+  });
+
+  it("decides and records the same wide request", () => {
+    expect(decision.outcome).toBe("allow");
+    const result = decideAndRecord(policy, request);
+    expect(result).toEqual({ decision, record });
+    expectCopy(result.record.request);
+    expectCpu(() => decideAndRecord(policy, request), 55);
+  });
+
+  it("replays the wide record", () => {
+    expect(reevaluate(policy, record)).toEqual({ status: "reproduced", decision });
+    expectCpu(() => reevaluate(policy, record), 65);
+  });
+});
+
+it("bounds the CPU cost of checking all 20 approvals with the eligible role last", async () => {
+  const request = accessRequest(human("requester", role("lead", everywhere)), "ticket:refund", {
+    properties: { amount: 250 },
+  });
+  const hash = requestDigest(policy, request);
+  const roles = Array.from({ length: 255 }, () => role("auditor", everywhere));
+  const approvals = Array.from({ length: 20 }, (_, i) => ({
+    approver: human(`peer${i}`, ...roles, role("lead", everywhere)),
+    approvedAt: "2026-01-15T10:10:00.000Z",
+    requestDigest: hash,
+  }));
+  const input = { request, approvals, now: "2026-01-15T10:30:00.000Z" };
+  let best = Infinity;
+  for (let i = 0; i < 3; i += 1) {
+    // Include the asynchronous work, not just the time to return the promise.
+    const start = process.cpuUsage();
+    const result = await evaluateApprovals(policy, input);
+    best = Math.min(best, elapsedCpuMs(start));
+    expect(result).toMatchObject({ outcome: "allow", allowed: true, reason: "approved" });
+    expect(result.counted).toEqual(approvals.map(({ approver }) => approver.id));
+  }
+  expect(best, "CPU ms").toBeLessThanOrEqual(80);
+
+  // Keep the final identity and role count, but remove its only refund grant.
+  const mixed = approvals.map((approval, i) =>
+    i === 19
+      ? {
+          ...approval,
+          approver: human(approval.approver.id, ...roles, role("auditor", everywhere)),
+        }
+      : approval,
+  );
+  const result = await evaluateApprovals(policy, { ...input, approvals: mixed });
+  expect(result).toMatchObject({ outcome: "allow", reason: "approved" });
+  expect(result.counted).toEqual(approvals.slice(0, 19).map(({ approver }) => approver.id));
+  expect(result.rejected).toMatchObject([
+    { index: 19, approverId: "peer19", reason: "approver_not_permitted" },
+  ]);
 });
