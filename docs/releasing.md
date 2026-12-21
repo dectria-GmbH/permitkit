@@ -33,17 +33,18 @@ route mirrors the workflow.
 ## Make a release
 
 The version 0.1.0 exists on npm and cannot be replaced. The first workflow release must therefore
-be 0.1.1 or higher.
+be 0.1.1 or higher. The version 0.2.0 (`418d6fa`) was never tagged or published to npm, and 0.3.0
+contains all its changes. Never push the tag `v0.2.0`.
 
-1. On a branch, set `version` in `package.json` to the new version, for example `0.2.0`. Change
+1. On a branch, set `version` in `package.json` to the new version, for example `0.4.0`. Change
    the version in the install command in `README.md` too.
 2. Merge the change to `main` after CI passes.
 3. Tag the commit on `main` that holds the new version, and push the tag:
 
    ```sh
    git switch main && git pull --ff-only
-   git tag -a v0.2.0 -m "permitkit 0.2.0"
-   git push origin v0.2.0
+   git tag -a v0.4.0 -m "permitkit 0.4.0"
+   git push origin v0.4.0
    ```
 
 4. The workflow starts on the tag. It stops if the tagged commit is not on `main` or if the tag is
@@ -51,7 +52,7 @@ be 0.1.1 or higher.
    smoke test on Node 22.3.0. Then it publishes the tarball with provenance through the GitHub
    environment `npm`. If the environment has a required reviewer, the publish job waits for that
    approval first.
-5. Check the release with `npm view permitkit@0.2.0` and `npm audit signatures` in a project that
+5. Check the release with `npm view permitkit@0.4.0` and `npm audit signatures` in a project that
    installs it.
 
 Only tags of the form `vX.Y.Z` start the workflow. A pre-release tag such as `v1.0.0-rc.1` does
