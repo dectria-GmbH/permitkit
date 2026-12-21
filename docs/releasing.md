@@ -33,7 +33,7 @@ route mirrors the workflow.
 ## Make a release
 
 The version 0.1.0 exists on npm and cannot be replaced. The first workflow release must therefore
-be 0.1.1 or higher. The version 0.2.0 (`418d6fa`) was never tagged or published to npm, and 0.3.0
+be 0.1.1 or higher. The version 0.2.0 ([#20](https://github.com/dectria-GmbH/permitkit/pull/20)) was never tagged or published to npm, and 0.3.0
 contains all its changes. Never push the tag `v0.2.0`.
 
 1. On a branch, set `version` in `package.json` to the new version, for example `0.4.0`. Change
@@ -57,6 +57,11 @@ contains all its changes. Never push the tag `v0.2.0`.
 
 Only tags of the form `vX.Y.Z` start the workflow. A pre-release tag such as `v1.0.0-rc.1` does
 not. A published version cannot be replaced. If a release is wrong, publish a new patch version.
+
+If the publish job fails, fix the cause, then re-run only the failed job of the same run. It
+publishes the tarball that the check job built. That tarball expires after 7 days. After that,
+re-run all jobs of the run instead: they build the tarball again from the same tag. Do not move
+the tag or push a new one for the same version.
 
 ## One-time setup
 
