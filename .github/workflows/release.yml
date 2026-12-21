@@ -48,6 +48,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+          check-latest: true
       - name: Install (frozen lockfile, no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run every gate
@@ -90,6 +91,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+          check-latest: true
       # Trusted publishing needs npm CLI 11.5.1 or later and Node 22.14.0 or later (npm docs,
       # "Trusted publishing"). The npm bundled with Node 26 is newer. Fail if it is not.
       - name: Check the npm version
