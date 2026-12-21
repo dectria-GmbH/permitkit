@@ -33,28 +33,35 @@ route mirrors the workflow.
 ## Make a release
 
 The version 0.1.0 exists on npm and cannot be replaced. The first workflow release must therefore
-be 0.1.1 or higher.
+be 0.1.1 or higher. The version 0.2.0 ([#20](https://github.com/dectria-GmbH/permitkit/pull/20)) was never tagged or published to npm, and 0.3.0
+contains all its changes. Never push the tag `v0.2.0`.
 
-1. On a branch, set `version` in `package.json` to the new version, for example `0.2.0`. Change
+1. On a branch, set `version` in `package.json` to the new version, for example `0.4.0`. Change
    the version in the install command in `README.md` too.
 2. Merge the change to `main` after CI passes.
 3. Tag the commit on `main` that holds the new version, and push the tag:
 
    ```sh
    git switch main && git pull --ff-only
-   git tag -a v0.2.0 -m "permitkit 0.2.0"
-   git push origin v0.2.0
+   git tag -a v0.4.0 -m "permitkit 0.4.0"
+   git push origin v0.4.0
    ```
 
 4. The workflow starts on the tag. It stops if the tagged commit is not on `main` or if the tag is
-   not `v` plus the `package.json` version. It runs `pnpm check`, packs the tarball, runs the
-   smoke test on Node 22.3.0 and waits for approval in the GitHub environment `npm`. After
-   approval it publishes the tarball with provenance.
-5. Check the release with `npm view permitkit@0.2.0` and `npm audit signatures` in a project that
+   not `v` plus the `package.json` version. It runs `pnpm check`, packs the tarball and runs the
+   smoke test on Node 22.3.0. Then it publishes the tarball with provenance through the GitHub
+   environment `npm`. If the environment has a required reviewer, the publish job waits for that
+   approval first.
+5. Check the release with `npm view permitkit@0.4.0` and `npm audit signatures` in a project that
    installs it.
 
 Only tags of the form `vX.Y.Z` start the workflow. A pre-release tag such as `v1.0.0-rc.1` does
 not. A published version cannot be replaced. If a release is wrong, publish a new patch version.
+
+If the publish job fails, fix the cause, then re-run only the failed job of the same run. It
+publishes the tarball that the check job built. That tarball expires after 7 days. After that,
+re-run all jobs of the run instead: they build the tarball again from the same tag. Do not move
+the tag or push a new one for the same version.
 
 ## One-time setup
 
@@ -62,15 +69,16 @@ not. A published version cannot be replaced. If a release is wrong, publish a ne
 
 - Make the repository public before the first workflow release. npm creates provenance only for
   packages built in a public repository.
-- Settings, Environments: create the environment `npm` before the first tag. Add a required
-  reviewer, and limit it to tags that match `v*.*.*`. If the environment does not exist, GitHub
-  creates it on the first run without protection rules, and the publish job runs without
-  approval.
-- Settings, Rules: add a tag ruleset for `v*` that lets only maintainers create, update or delete
-  release tags. GitHub runs the `release.yml` of the tagged commit, so a tag on a commit with a
-  changed workflow could skip the checks. npm checks only the repository, the workflow file name
-  and the environment, not the commit. The reviewer of the `npm` environment confirms that the
-  run is for a tag on `main`.
+- Settings, Environments: create the environment `npm` before the first tag, and limit it to
+  tags that match `v*`. If the environment does not exist, GitHub creates it on the first run
+  without protection rules. A required reviewer is optional. Without one, the publish job starts
+  as soon as the checks pass.
+- Settings, Rules: add a tag ruleset for `v*` that lets only repository admins create, update or
+  delete release tags. GitHub runs the `release.yml` of the tagged commit, so a tag on a commit with
+  a changed workflow could skip the checks. npm checks only the repository, the workflow file name
+  and the environment, not the commit. Without a required reviewer, this ruleset is the only guard
+  against such a tag. With a reviewer, the reviewer also confirms that the run is for a tag on
+  `main`.
 - In the security section of the repository settings, turn on private vulnerability reporting
   (see `SECURITY.md`).
 

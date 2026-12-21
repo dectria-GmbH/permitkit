@@ -81,7 +81,7 @@ jobs:
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The environment "npm" holds the required reviewer and the tag limit (repository setting).
+    # The environment "npm" holds the tag limit and an optional reviewer (repository setting).
     # The npm trusted publisher names the same environment.
     environment: npm
     permissions:
